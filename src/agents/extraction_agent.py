@@ -1,0 +1,362 @@
+"""
+src/agents/extraction_agents.py
+Four specialist agents:
+  1. SummarizationAgent   — TL;DR + full summary + topics
+  2. TaskExtractionAgent  — action items with owners + deadlines
+  3. DecisionAgent        — key decisions made
+  4. FormatterAgent       — structure into Notion-ready dict
+
+Each agent is a plain async function that receives MeetingState
+and returns a dict of updated keys. LangGraph merges these back.
+"""
+
+import asyncio
+import json
+import re
+from typing import Any
+
+from openai import AsyncOpenAI
+from tenacity import retry, stop_after_attempt, wait_exponential
+
+from src.config import get_settings
+from src.models import (
+    ActionItem,
+    Decision,
+    MeetingState,
+    MeetingSummary,
+    MeetingStatus,
+)
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
+settings = get_settings()
+
+# Shared async OpenAI-compatible clients (one per process)
+_groq_client: AsyncOpenAI | None = None
+_gemini_client: AsyncOpenAI | None = None
+_llm_semaphore: asyncio.Semaphore | None = None
+
+
+def _get_client() -> AsyncOpenAI:
+    provider = settings.llm_provider.strip().lower()
+
+    if provider == "groq":
+        global _groq_client
+        if _groq_client is None:
+            if not settings.groq_api_key:
+                raise ValueError("GROQ_API_KEY is required when LLM_PROVIDER=groq")
+            _groq_client = AsyncOpenAI(
+                api_key=settings.groq_api_key,
+                base_url=settings.groq_base_url,
+            )
+        return _groq_client
+
+    if provider == "gemini":
+        global _gemini_client
+        if _gemini_client is None:
+            if not settings.gemini_api_key:
+                raise ValueError("GEMINI_API_KEY is required when LLM_PROVIDER=gemini")
+            _gemini_client = AsyncOpenAI(
+                api_key=settings.gemini_api_key,
+                base_url=settings.gemini_base_url,
+            )
+        return _gemini_client
+
+    raise ValueError("LLM_PROVIDER must be one of: groq, gemini")
+
+
+def _get_semaphore() -> asyncio.Semaphore:
+    global _llm_semaphore
+    if _llm_semaphore is None:
+        _llm_semaphore = asyncio.Semaphore(settings.llm_max_concurrent_calls)
+    return _llm_semaphore
+
+
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=30))
+async def _llm_call(system: str, user: str, max_tokens: int = 2048) -> str:
+    """Rate-limited, retried LLM call."""
+    async with _get_semaphore():
+        client = _get_client()
+        msg = await client.chat.completions.create(
+            model=settings.llm_model,
+            max_tokens=max_tokens,
+            temperature=settings.llm_temperature,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        )
+        content = msg.choices[0].message.content if msg.choices else None
+        if not content:
+            raise ValueError("Empty LLM response")
+        return content
+
+
+def _extract_json(text: str) -> Any:
+    """Extract JSON from LLM response, handling markdown fences."""
+    # Try direct parse first
+    try:
+        return json.loads(text.strip())
+    except json.JSONDecodeError:
+        pass
+    # Extract from ```json ... ``` block
+    match = re.search(r"```(?:json)?\s*([\s\S]+?)```", text)
+    if match:
+        return json.loads(match.group(1).strip())
+    # Last resort: find first { } block
+    match = re.search(r"\{[\s\S]+\}", text)
+    if match:
+        return json.loads(match.group(0))
+    raise ValueError(f"No valid JSON found in LLM response:\n{text[:300]}")
+
+
+# ─────────────────────────────────────────────────────────────
+# 1. Summarization Agent
+# ─────────────────────────────────────────────────────────────
+
+SUMMARIZATION_SYSTEM = """You are an expert meeting analyst. Your job is to create
+clear, structured summaries from meeting transcripts.
+
+Return ONLY valid JSON in this exact format:
+{
+  "tldr": "1-2 sentence executive summary",
+  "full_summary": "150-300 word detailed summary covering what was discussed, outcomes, and next steps",
+  "key_topics": ["topic1", "topic2", "topic3"],
+  "sentiment": "positive|neutral|negative",
+  "follow_up_required": true|false
+}
+
+Rules:
+- Be specific and concrete — no vague statements
+- tldr should be useful to someone who skipped the meeting
+- key_topics should be 3-7 concise phrases
+- sentiment reflects the overall meeting tone
+"""
+
+
+async def summarization_agent(state: MeetingState) -> dict:
+    """Summarize the full meeting transcript."""
+    transcript = state.get("raw_transcript", "")
+    if not transcript:
+        return {"errors": state.get("errors", []) + ["No transcript for summarization"]}
+
+    past_context = state.get("past_meeting_context", "")
+    context_section = (
+        f"\n\nCONTEXT FROM PREVIOUS MEETINGS:\n{past_context}"
+        if past_context else ""
+    )
+
+    user_prompt = f"""Meeting title: {state.get('title', 'Unknown')}
+Host: {state.get('host', 'Unknown')}
+Participants: {', '.join(p.name for p in (state.get('participants') or []))}
+Duration: {state.get('duration_minutes', 0):.0f} minutes
+{context_section}
+
+TRANSCRIPT:
+{transcript[:12000]}"""   # ~3K tokens budget for transcript
+
+    logger.info("agent.summarization.start", meeting_id=state.get("meeting_id"))
+
+    try:
+        raw = await _llm_call(SUMMARIZATION_SYSTEM, user_prompt, max_tokens=1500)
+        data = _extract_json(raw)
+        summary = MeetingSummary(**data)
+        logger.info(
+            "agent.summarization.done",
+            meeting_id=state.get("meeting_id"),
+            topics=summary.key_topics,
+        )
+        return {"summary": summary}
+    except Exception as e:
+        logger.error("agent.summarization.failed", error=str(e))
+        return {"errors": state.get("errors", []) + [f"Summarization failed: {e}"]}
+
+
+# ─────────────────────────────────────────────────────────────
+# 2. Task Extraction Agent
+# ─────────────────────────────────────────────────────────────
+
+TASK_EXTRACTION_SYSTEM = """You are an expert at extracting action items from meeting transcripts.
+Identify every commitment, task, or follow-up that was assigned or volunteered.
+
+Return ONLY valid JSON:
+{
+  "action_items": [
+    {
+      "description": "Clear, specific task description",
+      "owner": "Person's full name or null if unclear",
+      "owner_email": "email if mentioned or null",
+      "deadline": "ISO date (YYYY-MM-DD) or natural language or null",
+      "priority": "high|medium|low",
+      "context": "The exact sentence or context where this was assigned"
+    }
+  ]
+}
+
+Rules:
+- Only extract REAL commitments — not suggestions or hypotheticals
+- Owner detection: look for "I will", "X will", "X can you", "assigned to X"
+- Deadline detection: look for "by Friday", "next week", "end of month", "EOD"
+- Priority: "high" if urgent/blocking, "medium" default, "low" if nice-to-have
+- Context: quote the relevant sentence from transcript for traceability
+- If no action items, return {"action_items": []}
+"""
+
+
+async def task_extraction_agent(state: MeetingState) -> dict:
+    """Extract action items with owners and deadlines."""
+    transcript = state.get("raw_transcript", "")
+    if not transcript:
+        return {"action_items": []}
+
+    # Provide known owner → email mapping for smarter extraction
+    recurring_owners = state.get("recurring_owners", {})
+    owner_hint = (
+        f"\nKnown participants and emails: {json.dumps(recurring_owners)}"
+        if recurring_owners else ""
+    )
+
+    user_prompt = f"""Meeting: {state.get('title', 'Unknown')}
+Date: {state.get('start_time', 'Unknown')}
+{owner_hint}
+
+TRANSCRIPT:
+{transcript[:12000]}"""
+
+    logger.info("agent.task_extraction.start", meeting_id=state.get("meeting_id"))
+
+    try:
+        raw = await _llm_call(TASK_EXTRACTION_SYSTEM, user_prompt, max_tokens=2000)
+        data = _extract_json(raw)
+        items = [ActionItem(**item) for item in data.get("action_items", [])]
+        logger.info(
+            "agent.task_extraction.done",
+            meeting_id=state.get("meeting_id"),
+            count=len(items),
+        )
+        return {"action_items": items}
+    except Exception as e:
+        logger.error("agent.task_extraction.failed", error=str(e))
+        return {
+            "action_items": [],
+            "errors": state.get("errors", []) + [f"Task extraction failed: {e}"],
+        }
+
+
+# ─────────────────────────────────────────────────────────────
+# 3. Decision Extraction Agent
+# ─────────────────────────────────────────────────────────────
+
+DECISION_SYSTEM = """You are an expert at identifying decisions made in meetings.
+Extract every explicit or implicit decision: choices made, directions approved, approaches agreed upon.
+
+Return ONLY valid JSON:
+{
+  "decisions": [
+    {
+      "description": "Clear statement of what was decided",
+      "made_by": "Decision maker name or 'Group consensus' or null",
+      "rationale": "Why this decision was made (if discussed)",
+      "impact": "What this affects or enables"
+    }
+  ]
+}
+
+Rules:
+- Only extract ACTUAL decisions — not discussions, debates, or hypotheticals
+- Decisions markers: "we decided", "we'll go with", "agreed", "approved", "we're moving forward with"
+- made_by: who had final say or "Group consensus"
+- If no decisions, return {"decisions": []}
+"""
+
+
+async def decision_agent(state: MeetingState) -> dict:
+    """Extract key decisions made during the meeting."""
+    transcript = state.get("raw_transcript", "")
+    if not transcript:
+        return {"decisions": []}
+
+    user_prompt = f"""Meeting: {state.get('title', 'Unknown')}
+TRANSCRIPT:
+{transcript[:12000]}"""
+
+    logger.info("agent.decision.start", meeting_id=state.get("meeting_id"))
+
+    try:
+        raw = await _llm_call(DECISION_SYSTEM, user_prompt, max_tokens=1500)
+        data = _extract_json(raw)
+        decisions = [Decision(**d) for d in data.get("decisions", [])]
+        logger.info(
+            "agent.decision.done",
+            meeting_id=state.get("meeting_id"),
+            count=len(decisions),
+        )
+        return {"decisions": decisions}
+    except Exception as e:
+        logger.error("agent.decision.failed", error=str(e))
+        return {
+            "decisions": [],
+            "errors": state.get("errors", []) + [f"Decision extraction failed: {e}"],
+        }
+
+
+# ─────────────────────────────────────────────────────────────
+# 4. Formatter Agent
+# ─────────────────────────────────────────────────────────────
+
+async def formatter_agent(state: MeetingState) -> dict:
+    """
+    Combine all extractions into a final Notion-ready dict.
+    No LLM call — pure data transformation.
+    """
+    summary: MeetingSummary | None = state.get("summary")
+    action_items: list[ActionItem] = state.get("action_items") or []
+    decisions: list[Decision] = state.get("decisions") or []
+    participants = state.get("participants") or []
+
+    formatted = {
+        "title": state.get("title") or "Meeting Notes",
+        "date": str(state.get("start_time", ""))[:10],
+        "source": (state.get("source") or "unknown"),
+        "host": state.get("host", ""),
+        "host_email": state.get("host_email", ""),
+        "participants": [p.name for p in participants],
+        "participant_emails": [p.email for p in participants if p.email],
+        "duration_minutes": state.get("duration_minutes", 0),
+        "tldr": summary.tldr if summary else "No summary available",
+        "full_summary": summary.full_summary if summary else "",
+        "key_topics": summary.key_topics if summary else [],
+        "sentiment": summary.sentiment if summary else "neutral",
+        "follow_up_required": summary.follow_up_required if summary else False,
+        "decisions": [
+            {
+                "description": d.description,
+                "made_by": d.made_by,
+                "rationale": d.rationale,
+                "impact": d.impact,
+            }
+            for d in decisions
+        ],
+        "action_items": [
+            {
+                "description": a.description,
+                "owner": a.owner,
+                "owner_email": a.owner_email,
+                "deadline": a.deadline,
+                "priority": a.priority,
+                "context": a.context,
+            }
+            for a in action_items
+        ],
+        "meeting_id": state.get("meeting_id"),
+        "is_partial": state.get("is_partial", False),
+    }
+
+    logger.info(
+        "agent.formatter.done",
+        meeting_id=state.get("meeting_id"),
+        action_items=len(action_items),
+        decisions=len(decisions),
+        topics=len(formatted["key_topics"]),
+    )
+    return {"formatted_output": formatted, "status": MeetingStatus.WRITING_NOTION}

@@ -1,0 +1,50 @@
+# Web framework
+fastapi
+uvicorn[standard]
+python-multipart
+
+# LangGraph / LangChain
+langgraph
+langchain
+langchain-openai
+langchain-community
+
+# AI / Transcription
+openai
+deepgram-sdk
+assemblyai
+
+# Notion
+notion-client
+
+# Redis
+redis[hiredis]
+
+# Database
+sqlalchemy[asyncio]
+asyncpg
+alembic
+
+#Google APIs
+google-auth
+google-auth-oauthlib
+google-api-python-client
+google-cloud-speech      # Google STT fallback
+
+# Vector DB
+chromadb
+sentence-transformers
+
+# Utilities 
+pydantic
+pydantic-settings
+httpx
+tenacity
+python-jose[cryptography]
+passlib
+python-dotenv
+structlog
+prometheus-client
+celery                     # optional heavy task queue
+aiofiles
+websockets

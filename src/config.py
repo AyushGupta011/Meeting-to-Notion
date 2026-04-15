@@ -1,0 +1,80 @@
+"""
+
+Central settings — loaded once at startup via pydantic-settings.
+All values come from environment variables / .env file.
+"""
+
+from functools import lru_cache
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field
+
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(_REPO_ROOT / ".env", ".env"),
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    #LLM
+    llm_provider: str = Field("groq", alias="LLM_PROVIDER")
+    groq_api_key: str = Field("", alias="GROQ_API_KEY")
+    groq_base_url: str = Field("https://api.groq.com/openai/v1", alias="GROQ_BASE_URL")
+    gemini_api_key: str = Field("", alias="GEMINI_API_KEY")
+    gemini_base_url: str = Field("https://generativelanguage.googleapis.com/v1beta/openai", alias="GEMINI_BASE_URL")
+    openai_api_key: str = Field("", alias="OPENAI_API_KEY")
+    llm_model: str = Field("llama-3.3-70b-versatile", alias="LLM_MODEL")
+    llm_temperature: float = Field(0.2, alias="LLM_TEMPERATURE")
+    llm_max_concurrent_calls: int = Field(5, alias="LLM_MAX_CONCURRENT_CALLS")
+
+    #Zoom
+    zoom_webhook_secret_token: str = Field(..., alias="ZOOM_WEBHOOK_SECRET_TOKEN")
+    zoom_account_id: str = Field(..., alias="ZOOM_ACCOUNT_ID")
+    zoom_client_id: str = Field(..., alias="ZOOM_CLIENT_ID")
+    zoom_client_secret: str = Field(..., alias="ZOOM_CLIENT_SECRET")
+
+    #Google
+    google_service_account_json: str = Field("./credentials/google_service_account.json", alias="GOOGLE_SERVICE_ACCOUNT_JSON")
+    google_drive_polling_interval: int = Field(60, alias="GOOGLE_DRIVE_POLLING_INTERVAL")
+
+    #Transcription
+    deepgram_api_key: str = Field("", alias="DEEPGRAM_API_KEY")
+    assemblyai_api_key: str = Field("", alias="ASSEMBLYAI_API_KEY")
+    whisper_model: str = Field("base", alias="WHISPER_MODEL")
+    use_local_whisper: bool = Field(False, alias="USE_LOCAL_WHISPER")
+
+    #Notion
+    notion_api_key: str = Field(..., alias="NOTION_API_KEY")
+    notion_meetings_db_id: str = Field(..., alias="NOTION_MEETINGS_DB_ID")
+    notion_tasks_db_id: str = Field(..., alias="NOTION_TASKS_DB_ID")
+    notion_rate_limit_per_second: int = Field(3, alias="NOTION_RATE_LIMIT_PER_SECOND")
+
+    #Redis
+    redis_url: str = Field("redis://localhost:6379", alias="REDIS_URL")
+    redis_stream_meeting_events: str = Field("meeting:events", alias="REDIS_STREAM_MEETING_EVENTS")
+    redis_stream_transcript_chunks: str = Field("transcript:chunks", alias="REDIS_STREAM_TRANSCRIPT_CHUNKS")
+    redis_consumer_group: str = Field("meeting-agents", alias="REDIS_CONSUMER_GROUP")
+
+    #Database
+    database_url: str = Field("postgresql+asyncpg://user:password@localhost:5432/meeting_agent", alias="DATABASE_URL")
+
+    #App
+    app_env: str = Field("development", alias="APP_ENV")
+    app_host: str = Field("0.0.0.0", alias="APP_HOST")
+    app_port: int = Field(8000, alias="APP_PORT")
+    log_level: str = Field("INFO", alias="LOG_LEVEL")
+    secret_key: str = Field(..., alias="SECRET_KEY")
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env == "production"
+
+
+@lru_cache()
+def get_settings() -> Settings:
+    return Settings()
