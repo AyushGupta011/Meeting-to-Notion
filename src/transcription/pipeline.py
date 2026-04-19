@@ -1,12 +1,12 @@
 """
 
 HYBRID transcription:
-  • LIVE path  → Deepgram WebSocket streaming (during meeting)
-  • BATCH path → OpenAI Whisper or AssemblyAI (after recording ready)
-  • Merge      → deduplicate + align chunks → single clean transcript
+  Deepgram WebSocket streaming (during meeting)
+   BATCH path - OpenAI Whisper or AssemblyAI (after recording ready)
+   Merge - deduplicate + align chunks -single clean transcript
 
-Priority: if batch transcript exists → use it (higher quality).
-          if only live chunks exist → use those.
+Priority: if batch transcript exists - use it (higher quality).
+          if only live chunks exist - use those.
           if both exist → merge (batch wins for overlapping segments).
 """
 
@@ -16,6 +16,7 @@ import os
 import tempfile
 from pathlib import Path
 from typing import AsyncIterator, Optional
+from urllib.parse import urlencode
 
 import httpx
 from tenacity import RetryError, retry, stop_after_attempt, wait_exponential
@@ -52,16 +53,24 @@ class DeepgramLiveTranscriber:
         import websockets
 
         headers = {"Authorization": f"Token {settings.deepgram_api_key}"}
-        params = (
-            f"?model=nova-2"
-            f"&language=en-US"
-            f"&smart_format=true"
-            f"&diarize=true"        # speaker detection
-            f"&punctuate=true"
-            f"&interim_results=true"
-            f"&endpointing=300"
-        )
-        url = self.DEEPGRAM_WS_URL + params
+        language = settings.transcription_language.strip().lower()
+        params = {
+            "model": settings.deepgram_model,
+            "smart_format": "true",
+            "diarize": "true",       # speaker detection
+            "punctuate": "true",
+            "interim_results": "true",
+            "endpointing": "300",
+        }
+
+        # Use multilingual recognition by default and avoid forcing English.
+        if language in {"", "multi", "multilingual", "auto"}:
+            params["language"] = "multi"
+            params["detect_language"] = "true"
+        else:
+            params["language"] = language
+
+        url = f"{self.DEEPGRAM_WS_URL}?{urlencode(params)}"
 
         redis = await get_redis()
         self._running = True
@@ -139,16 +148,23 @@ class BatchTranscriber:
       4. Else → OpenAI Whisper API
     """
 
+    def __init__(self) -> None:
+        self.last_detected_language: Optional[str] = None
+
     async def transcribe(
         self,
         audio_path: str,
         zoom_transcript_url: Optional[str] = None,
     ) -> list[TranscriptChunk]:
+        self.last_detected_language = None
         # Priority 1: Zoom's own transcript (free, already processed)
         if zoom_transcript_url:
             try:
                 chunks = await self._fetch_zoom_transcript(zoom_transcript_url)
                 if chunks:
+                    self.last_detected_language = _infer_language_from_text(
+                        " ".join(c.text for c in chunks[:50])
+                    )
                     logger.info("batch.using_zoom_transcript", count=len(chunks))
                     return chunks
             except Exception as e:
@@ -195,6 +211,7 @@ class BatchTranscriber:
                 "audio_url": audio_url,
                 "speech_models": ["universal-2"],
                 "speaker_labels": True,
+                "language_detection": True,
                 "punctuate": True,
                 "format_text": True,
             }
@@ -246,6 +263,11 @@ class BatchTranscriber:
                 is_final=True,
             ))
 
+        self.last_detected_language = (
+            transcript_json.get("language_code")
+            or _infer_language_from_text(transcript_json.get("text") or "")
+        )
+
         logger.info("batch.assemblyai_done", chunks=len(chunks))
         return chunks
 
@@ -281,6 +303,10 @@ class BatchTranscriber:
                 is_final=True,
             ))
 
+        self.last_detected_language = result.get("language") or _infer_language_from_text(
+            " ".join(seg.get("text", "") for seg in result.get("segments", [])[:50])
+        )
+
         logger.info("batch.whisper_done", chunks=len(chunks), model=settings.whisper_model)
         return chunks
 
@@ -309,6 +335,10 @@ class BatchTranscriber:
                 confidence=1.0,
                 is_final=True,
             ))
+
+        self.last_detected_language = getattr(resp, "language", None) or _infer_language_from_text(
+            " ".join(seg.text for seg in (resp.segments or [])[:50] if getattr(seg, "text", None))
+        )
 
         logger.info("batch.openai_whisper_done", chunks=len(chunks))
         return chunks
@@ -445,3 +475,28 @@ def chunks_to_text(chunks: list[TranscriptChunk]) -> str:
             current_speaker = speaker
         lines.append(chunk.text)
     return "\n".join(lines).strip()
+
+
+def _infer_language_from_text(text: str) -> Optional[str]:
+    """
+    Lightweight language inference for fallback scenarios.
+    Returns short codes like 'hi', 'ar', 'ja', etc. or None if unsure.
+    """
+    if not text:
+        return None
+
+    sample = text[:4000]
+    devanagari = sum(1 for ch in sample if "\u0900" <= ch <= "\u097F")
+    arabic = sum(1 for ch in sample if "\u0600" <= ch <= "\u06FF")
+    cjk = sum(1 for ch in sample if "\u4E00" <= ch <= "\u9FFF")
+    hangul = sum(1 for ch in sample if "\uAC00" <= ch <= "\uD7AF")
+
+    if devanagari > 20:
+        return "hi"
+    if arabic > 20:
+        return "ar"
+    if hangul > 20:
+        return "ko"
+    if cjk > 20:
+        return "zh"
+    return "en"

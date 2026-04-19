@@ -113,6 +113,7 @@ class MeetingState(TypedDict, total=False):
     recording_url: Optional[str]        # Zoom cloud / Drive URL
     audio_file_path: Optional[str]      # local path after download
     raw_transcript: Optional[str]       # full flat text
+    transcript_language: Optional[str]  # detected language code (hi/en/auto)
     transcript_chunks: list[TranscriptChunk]
     live_chunks_buffer: list[TranscriptChunk]   # streaming partial
 

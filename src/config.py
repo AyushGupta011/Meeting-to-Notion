@@ -44,6 +44,8 @@ class Settings(BaseSettings):
 
     #Transcription
     deepgram_api_key: str = Field("", alias="DEEPGRAM_API_KEY")
+    deepgram_model: str = Field("nova-2", alias="DEEPGRAM_MODEL")
+    transcription_language: str = Field("multi", alias="TRANSCRIPTION_LANGUAGE")
     assemblyai_api_key: str = Field("", alias="ASSEMBLYAI_API_KEY")
     whisper_model: str = Field("base", alias="WHISPER_MODEL")
     use_local_whisper: bool = Field(False, alias="USE_LOCAL_WHISPER")

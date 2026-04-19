@@ -1,5 +1,4 @@
 services:
-  # ── App ──────────────────────────────────────────────────────
   app:
     build:
       context: .
@@ -21,7 +20,7 @@ services:
     restart: unless-stopped
     command: uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload
 
-  # ── Redis ─────────────────────────────────────────────────────
+
   redis:
     image: redis:7-alpine
     ports:
@@ -36,7 +35,6 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # ── PostgreSQL ────────────────────────────────────────────────
   postgres:
     image: postgres:16-alpine
     ports:
@@ -54,7 +52,6 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # ── Redis Commander (dev UI) ──────────────────────────────────
   redis-ui:
     image: rediscommander/redis-commander:latest
     ports:

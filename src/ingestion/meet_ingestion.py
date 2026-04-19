@@ -1,10 +1,8 @@
 """
-Google Meet has NO official webhook API.
-Our strategy (production-grade workaround):
 
-  1. Poll Google Drive for new .mp4 files in the "Meet Recordings" folder
-  2. When a new file appears → download it → push recording.completed to queue
-  3. Optionally: scrape Google Workspace transcript .docx if available
+   Poll Google Drive for new .mp4 files in the "Meet Recordings" folder
+   When a new file appears → download it → push recording.completed to queue
+   Optionally: scrape Google Workspace transcript .docx if available
 
 For LIVE captions: users must enable "Send captions to" (Google Workspace Admin)
 and pipe them to a Cloud Pub/Sub topic — then we subscribe here.
@@ -88,7 +86,8 @@ class GoogleMeetDrivePoller:
             await asyncio.sleep(settings.google_drive_polling_interval)
 
     async def _poll_drive(self) -> None:
-        since = self._last_poll.strftime("%Y-%m-%dT%H:%M:%S")
+        # Drive createdTime filter expects RFC3339; keep UTC explicit.
+        since = self._last_poll.strftime("%Y-%m-%dT%H:%M:%SZ")
         self._last_poll = datetime.now(timezone.utc)
 
         # Run blocking Drive API call in thread pool
@@ -145,6 +144,8 @@ class GoogleMeetDrivePoller:
             fields="files(id,name,mimeType,createdTime,size,parents)",
             orderBy="createdTime desc",
             pageSize=50,
+            includeItemsFromAllDrives=True,
+            supportsAllDrives=True,
         ).execute()
         return results.get("files", [])
 
@@ -199,7 +200,7 @@ class GoogleMeetDrivePoller:
 
     def _download_blocking(self, file_id: str, local_path: Path) -> None:
         service = _get_drive_service()
-        request = service.files().get_media(fileId=file_id)
+        request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
         buf = io.BytesIO()
         downloader = MediaIoBaseDownload(buf, request, chunksize=10 * 1024 * 1024)
         done = False
@@ -248,7 +249,11 @@ class GoogleMeetDrivePoller:
     def _search_transcript_doc(self, video_file_id: str) -> list[dict]:
         service = _get_drive_service()
         # Get the video's parent folder
-        meta = service.files().get(fileId=video_file_id, fields="parents").execute()
+        meta = service.files().get(
+            fileId=video_file_id,
+            fields="parents",
+            supportsAllDrives=True,
+        ).execute()
         if not meta.get("parents"):
             return []
         parent_id = meta["parents"][0]
@@ -257,7 +262,12 @@ class GoogleMeetDrivePoller:
             f"and name contains 'transcript' "
             f"and mimeType='application/vnd.openxmlformats-officedocument.wordprocessingml.document'"
         )
-        result = service.files().list(q=query, fields="files(id,name)").execute()
+        result = service.files().list(
+            q=query,
+            fields="files(id,name)",
+            includeItemsFromAllDrives=True,
+            supportsAllDrives=True,
+        ).execute()
         return result.get("files", [])
 
 

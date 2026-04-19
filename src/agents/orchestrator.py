@@ -1,9 +1,9 @@
 """
 LangGraph state machine — the brain of the system.
 For HYBRID mode:
-  • Live chunks arrive mid-meeting → partial_summary_node runs
-  • After meeting ends → full pipeline runs with batch transcript
-  • Notion page UPDATED (not duplicated)
+  Live chunks arrive mid-meeting → partial_summary_node runs
+   After meeting ends → full pipeline runs with batch transcript
+   Notion page UPDATED (not duplicated)
 """
 
 import asyncio
@@ -36,9 +36,8 @@ notion_writer = NotionWriterAgent()
 batch_transcriber = BatchTranscriber()
 
 
-# ─────────────────────────────────────────────────────────────
+
 # Node: Transcription
-# ─────────────────────────────────────────────────────────────
 
 async def transcription_node(state: MeetingState) -> dict:
     """
@@ -72,17 +71,17 @@ async def transcription_node(state: MeetingState) -> dict:
     # Merge live + batch
     merged = merge_transcripts(live_chunks, batch_chunks)
     raw_text = chunks_to_text(merged)
+    transcript_language = batch_transcriber.last_detected_language
 
     return {
         "transcript_chunks": merged,
         "raw_transcript": raw_text,
+        "transcript_language": transcript_language,
         "status": MeetingStatus.PROCESSING,
     }
 
-
-# ─────────────────────────────────────────────────────────────
 # Node: Parallel extraction (runs 3 agents concurrently)
-# ─────────────────────────────────────────────────────────────
+
 
 async def parallel_extraction_node(state: MeetingState) -> dict:
     """
@@ -124,9 +123,8 @@ async def parallel_extraction_node(state: MeetingState) -> dict:
     return merged
 
 
-# ─────────────────────────────────────────────────────────────
+
 # Node: Partial / live summary (hybrid mode mid-meeting)
-# ─────────────────────────────────────────────────────────────
 
 async def partial_summary_node(state: MeetingState) -> dict:
     """
@@ -160,9 +158,9 @@ async def partial_summary_node(state: MeetingState) -> dict:
     return merged
 
 
-# ─────────────────────────────────────────────────────────────
+
 # Node: Notion writer
-# ─────────────────────────────────────────────────────────────
+
 
 async def notion_write_node(state: MeetingState) -> dict:
     """Write formatted output to Notion. Updates existing page if partial exists."""
@@ -196,9 +194,8 @@ async def notion_write_node(state: MeetingState) -> dict:
         }
 
 
-# ─────────────────────────────────────────────────────────────
 # Conditional edge: should we transcribe?
-# ─────────────────────────────────────────────────────────────
+
 
 def route_after_retrieval(state: MeetingState) -> Literal["transcribe", "extract"]:
     """
@@ -210,9 +207,8 @@ def route_after_retrieval(state: MeetingState) -> Literal["transcribe", "extract
     return "transcribe"
 
 
-# ─────────────────────────────────────────────────────────────
 # Build the LangGraph graph
-# ─────────────────────────────────────────────────────────────
+
 
 def build_meeting_graph() -> StateGraph:
     graph = StateGraph(MeetingState)
@@ -246,9 +242,9 @@ def build_meeting_graph() -> StateGraph:
     return graph.compile()
 
 
-# ─────────────────────────────────────────────────────────────
+
 # Runner — called by the event consumer
-# ─────────────────────────────────────────────────────────────
+
 
 # Compiled graph (module-level singleton)
 _graph = build_meeting_graph()

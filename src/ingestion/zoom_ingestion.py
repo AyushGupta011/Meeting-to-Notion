@@ -97,7 +97,7 @@ async def zoom_webhook(
         logger.warning("zoom.invalid_payload_type", payload_type=type(payload).__name__)
         raise HTTPException(status_code=400, detail="Invalid payload type")
 
-    # ── 1. CRC validation (Zoom calls this when you register the webhook) ──
+    # 1 CRC validation (Zoom calls this when you register the webhook)
     if payload.get("event") == "endpoint.url_validation":
         plain_token = payload["payload"]["plainToken"]
         hash_val = hmac.new(
@@ -108,7 +108,7 @@ async def zoom_webhook(
         logger.info("zoom.crc_validation")
         return {"plainToken": plain_token, "encryptedToken": hash_val}
 
-    # ── 2. Verify every other event ──────────────────────────
+     #2Verify every other event 
     if not x_zm_request_timestamp or not x_zm_signature:
         raise HTTPException(status_code=401, detail="Missing Zoom signature headers")
 
@@ -116,14 +116,14 @@ async def zoom_webhook(
         logger.warning("zoom.invalid_signature")
         raise HTTPException(status_code=401, detail="Invalid signature")
 
-    # ── 3. Deduplicate ────────────────────────────────────────
+    #3 Deduplicate 
     redis = await get_redis()
     event_id = payload.get("event_ts", "") + payload.get("event", "")
     if await redis.is_duplicate(event_id):
         logger.info("zoom.duplicate_event_skipped", event=payload.get("event"))
         return {"status": "duplicate_ignored"}
 
-    # ── 4. Route to handler ───────────────────────────────────
+    # 4 Route to handler 
     event_type = payload.get("event", "")
     meeting_payload = payload.get("payload", {})
     object_data = meeting_payload.get("object", {})

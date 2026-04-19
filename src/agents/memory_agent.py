@@ -1,5 +1,4 @@
 """
-src/agents/memory_agent.py
 Cross-meeting memory using ChromaDB vector store.
 Before processing a meeting → retrieve context from past meetings.
 After processing → store this meeting's summary for future retrieval.
@@ -43,9 +42,7 @@ def _get_collection():
     return _collection
 
 
-# ─────────────────────────────────────────────────────────────
 # Retrieve context before processing
-# ─────────────────────────────────────────────────────────────
 
 async def memory_retrieval_agent(state: MeetingState) -> dict:
     """
@@ -101,9 +98,7 @@ def _format_context(results: dict) -> str:
     return "\n".join(lines)
 
 
-# ─────────────────────────────────────────────────────────────
 # Store after processing
-# ─────────────────────────────────────────────────────────────
 
 async def memory_storage_agent(state: MeetingState) -> dict:
     """
@@ -162,9 +157,7 @@ def _store_memory(meeting_id: str, document: str, metadata: dict) -> None:
     )
 
 
-# ─────────────────────────────────────────────────────────────
 # Build recurring owner map (name → email)
-# ─────────────────────────────────────────────────────────────
 
 async def build_owner_map(state: MeetingState) -> dict:
     """

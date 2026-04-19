@@ -1,12 +1,3 @@
-#!/usr/bin/env python3
-"""
-scripts/setup_notion.py
-One-time setup: creates the Meetings and Tasks databases in Notion
-with all required properties.
-
-Run once before first use:
-  python scripts/setup_notion.py
-"""
 
 import asyncio
 import sys

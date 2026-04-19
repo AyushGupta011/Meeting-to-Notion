@@ -1,10 +1,9 @@
 """
-src/agents/extraction_agents.py
 Four specialist agents:
-  1. SummarizationAgent   — TL;DR + full summary + topics
-  2. TaskExtractionAgent  — action items with owners + deadlines
-  3. DecisionAgent        — key decisions made
-  4. FormatterAgent       — structure into Notion-ready dict
+ SummarizationAgent   — TL;DR + full summary + topics
+ TaskExtractionAgent  — action items with owners + deadlines
+ DecisionAgent        — key decisions made
+ FormatterAgent       — structure into Notion-ready dict
 
 Each agent is a plain async function that receives MeetingState
 and returns a dict of updated keys. LangGraph merges these back.
@@ -110,9 +109,9 @@ def _extract_json(text: str) -> Any:
     raise ValueError(f"No valid JSON found in LLM response:\n{text[:300]}")
 
 
-# ─────────────────────────────────────────────────────────────
+
 # 1. Summarization Agent
-# ─────────────────────────────────────────────────────────────
+
 
 SUMMARIZATION_SYSTEM = """You are an expert meeting analyst. Your job is to create
 clear, structured summaries from meeting transcripts.
@@ -131,6 +130,8 @@ Rules:
 - tldr should be useful to someone who skipped the meeting
 - key_topics should be 3-7 concise phrases
 - sentiment reflects the overall meeting tone
+- The transcript can be in any language (Hindi, English, mixed, etc.)
+- Keep summary fields in the same dominant language as the transcript
 """
 
 
@@ -150,6 +151,7 @@ async def summarization_agent(state: MeetingState) -> dict:
 Host: {state.get('host', 'Unknown')}
 Participants: {', '.join(p.name for p in (state.get('participants') or []))}
 Duration: {state.get('duration_minutes', 0):.0f} minutes
+Transcript language hint: {state.get('transcript_language', 'auto')}
 {context_section}
 
 TRANSCRIPT:
@@ -172,9 +174,8 @@ TRANSCRIPT:
         return {"errors": state.get("errors", []) + [f"Summarization failed: {e}"]}
 
 
-# ─────────────────────────────────────────────────────────────
 # 2. Task Extraction Agent
-# ─────────────────────────────────────────────────────────────
+
 
 TASK_EXTRACTION_SYSTEM = """You are an expert at extracting action items from meeting transcripts.
 Identify every commitment, task, or follow-up that was assigned or volunteered.
@@ -196,10 +197,13 @@ Return ONLY valid JSON:
 Rules:
 - Only extract REAL commitments — not suggestions or hypotheticals
 - Owner detection: look for "I will", "X will", "X can you", "assigned to X"
+- Also detect non-English commitments (e.g., Hindi commitments like "main karunga", "kar denge", "aap kar lo")
 - Deadline detection: look for "by Friday", "next week", "end of month", "EOD"
+- Also detect non-English deadlines (e.g., Hindi: "kal", "agle hafte", "mahine ke end tak")
 - Priority: "high" if urgent/blocking, "medium" default, "low" if nice-to-have
 - Context: quote the relevant sentence from transcript for traceability
 - If no action items, return {"action_items": []}
+- Preserve the transcript language for description/context/owner fields where possible
 """
 
 
@@ -218,6 +222,7 @@ async def task_extraction_agent(state: MeetingState) -> dict:
 
     user_prompt = f"""Meeting: {state.get('title', 'Unknown')}
 Date: {state.get('start_time', 'Unknown')}
+Transcript language hint: {state.get('transcript_language', 'auto')}
 {owner_hint}
 
 TRANSCRIPT:
@@ -243,9 +248,8 @@ TRANSCRIPT:
         }
 
 
-# ─────────────────────────────────────────────────────────────
+
 # 3. Decision Extraction Agent
-# ─────────────────────────────────────────────────────────────
 
 DECISION_SYSTEM = """You are an expert at identifying decisions made in meetings.
 Extract every explicit or implicit decision: choices made, directions approved, approaches agreed upon.
@@ -265,8 +269,10 @@ Return ONLY valid JSON:
 Rules:
 - Only extract ACTUAL decisions — not discussions, debates, or hypotheticals
 - Decisions markers: "we decided", "we'll go with", "agreed", "approved", "we're moving forward with"
+- Also detect non-English decision markers (e.g., Hindi: "ye decide hua", "ispe agree hain", "final karte hain")
 - made_by: who had final say or "Group consensus"
 - If no decisions, return {"decisions": []}
+- Preserve the dominant transcript language in decision text when possible
 """
 
 
@@ -277,6 +283,7 @@ async def decision_agent(state: MeetingState) -> dict:
         return {"decisions": []}
 
     user_prompt = f"""Meeting: {state.get('title', 'Unknown')}
+Transcript language hint: {state.get('transcript_language', 'auto')}
 TRANSCRIPT:
 {transcript[:12000]}"""
 
@@ -300,9 +307,9 @@ TRANSCRIPT:
         }
 
 
-# ─────────────────────────────────────────────────────────────
+
 # 4. Formatter Agent
-# ─────────────────────────────────────────────────────────────
+
 
 async def formatter_agent(state: MeetingState) -> dict:
     """
@@ -314,10 +321,20 @@ async def formatter_agent(state: MeetingState) -> dict:
     decisions: list[Decision] = state.get("decisions") or []
     participants = state.get("participants") or []
 
+    start_time = state.get("start_time")
+    if hasattr(start_time, "date"):
+        date_value = start_time.date().isoformat()
+    else:
+        date_value = None
+
+    source_value = state.get("source")
+    if hasattr(source_value, "value"):
+        source_value = source_value.value
+
     formatted = {
         "title": state.get("title") or "Meeting Notes",
-        "date": str(state.get("start_time", ""))[:10],
-        "source": (state.get("source") or "unknown"),
+        "date": date_value,
+        "source": (source_value or "unknown"),
         "host": state.get("host", ""),
         "host_email": state.get("host_email", ""),
         "participants": [p.name for p in participants],
@@ -349,6 +366,8 @@ async def formatter_agent(state: MeetingState) -> dict:
             for a in action_items
         ],
         "meeting_id": state.get("meeting_id"),
+        "transcript_language": state.get("transcript_language") or "unknown",
+        "raw_transcript": state.get("raw_transcript") or "",
         "is_partial": state.get("is_partial", False),
     }
 

@@ -2,10 +2,10 @@
 
 Notion Writer Agent.
 Responsibilities:
-  1. Create or update a Meeting Notes page in the Notion DB
-  2. Create individual task pages in the Tasks DB (linked to meeting)
-  3. Handle rate limits (3 req/s), retries, and idempotency
-  4. Return page IDs for tracking
+   Create or update a Meeting Notes page in the Notion DB
+   Create individual task pages in the Tasks DB (linked to meeting)
+   Handle rate limits (3 req/s), retries, and idempotency
+   Return page IDs for tracking
 """
 
 import asyncio
@@ -209,12 +209,16 @@ class NotionWriterAgent:
             },
         }
 
-        if data.get("date"):
-            props["Date"] = {"date": {"start": data["date"]}}
+        date_value = data.get("date")
+        if date_value:
+            parsed_date = _try_parse_date(str(date_value))
+            if parsed_date:
+                props["Date"] = {"date": {"start": parsed_date}}
 
-        if data.get("source"):
+        source_name = _normalize_source_name(data.get("source"))
+        if source_name:
             props["Source"] = {
-                "select": {"name": str(data["source"]).replace("_", " ").title()}
+                "select": {"name": source_name}
             }
 
         if data.get("host"):
@@ -264,6 +268,10 @@ class NotionWriterAgent:
             participants_text = " · ".join(data["participants"])
             blocks.append(_paragraph_block(participants_text))
 
+        if data.get("transcript_language"):
+            blocks.append(_heading_block("Transcript Language"))
+            blocks.append(_paragraph_block(str(data["transcript_language"])))
+
         # Summary
         if data.get("full_summary"):
             blocks.append(_heading_block("Summary"))
@@ -303,6 +311,16 @@ class NotionWriterAgent:
                         "checked": False,
                     },
                 })
+
+        transcript_text = (data.get("raw_transcript") or "").strip()
+        if transcript_text:
+            blocks.append(_heading_block("Transcript"))
+            max_chars = 30000
+            if len(transcript_text) > max_chars:
+                transcript_text = transcript_text[:max_chars] + "\n\n[Transcript truncated for Notion size limits]"
+
+            for chunk in _chunk_text_for_notion(transcript_text):
+                blocks.append(_paragraph_block(chunk))
 
         # Draft watermark for partial pages
         if data.get("is_partial"):
@@ -353,6 +371,13 @@ class NotionWriterAgent:
                     logger.warning("notion.rate_limited", retry_after=retry_after)
                     await asyncio.sleep(retry_after)
                     resp.raise_for_status()
+                if resp.status_code >= 400:
+                    logger.error(
+                        "notion.api_post_failed",
+                        path=path,
+                        status_code=resp.status_code,
+                        response_text=resp.text[:2000],
+                    )
                 resp.raise_for_status()
                 return resp.json()
 
@@ -369,6 +394,13 @@ class NotionWriterAgent:
                     json=body,
                     headers=self._headers,
                 )
+                if resp.status_code >= 400:
+                    logger.error(
+                        "notion.api_patch_failed",
+                        path=path,
+                        status_code=resp.status_code,
+                        response_text=resp.text[:2000],
+                    )
                 resp.raise_for_status()
                 return resp.json()
 
@@ -435,6 +467,31 @@ def _quote_block(text: str) -> dict:
     }
 
 
+def _chunk_text_for_notion(text: str, max_len: int = 1800) -> list[str]:
+    """Split large transcript text into paragraph-safe chunks for Notion limits."""
+    normalized = text.replace("\r\n", "\n")
+    parts: list[str] = []
+    current = ""
+
+    for line in normalized.split("\n"):
+        candidate = f"{current}\n{line}" if current else line
+        if len(candidate) <= max_len:
+            current = candidate
+            continue
+
+        if current:
+            parts.append(current)
+        while len(line) > max_len:
+            parts.append(line[:max_len])
+            line = line[max_len:]
+        current = line
+
+    if current:
+        parts.append(current)
+
+    return parts
+
+
 #Date parser
 def _try_parse_date(text: str) -> Optional[str]:
     """Try to convert natural language or ISO date to YYYY-MM-DD."""
@@ -476,3 +533,30 @@ def _try_parse_date(text: str) -> Optional[str]:
             continue
 
     return None   # Can't parse — will be stored as text
+
+
+def _normalize_source_name(source: Any) -> Optional[str]:
+    """Map source enums/strings to known Notion select options."""
+    if source is None:
+        return None
+
+    raw = source.value if hasattr(source, "value") else str(source)
+    key = raw.strip().lower()
+    mapping = {
+        "zoom": "Zoom",
+        "google_meet": "Google Meet",
+        "google meet": "Google Meet",
+        "teams": "Teams",
+        "manual": "Manual",
+    }
+    if key in mapping:
+        return mapping[key]
+
+    # Handle enum string reprs like "MeetingSource.GOOGLE_MEET".
+    if "." in key:
+        suffix = key.split(".")[-1]
+        if suffix in mapping:
+            return mapping[suffix]
+
+    normalized = raw.replace("_", " ").strip().title()
+    return normalized[:100] if normalized else None

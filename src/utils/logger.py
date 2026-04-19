@@ -1,5 +1,4 @@
 """
-src/utils/logger.py
 Structured JSON logging via structlog.
 Every log entry includes meeting_id when available for easy filtering.
 """
