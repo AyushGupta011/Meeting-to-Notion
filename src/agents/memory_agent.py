@@ -31,9 +31,7 @@ def _get_collection():
     global _chroma_client, _collection
     if _collection is None:
         _chroma_client = chromadb.PersistentClient(path="/tmp/meeting_memory")
-        ef = embedding_functions.SentenceTransformerEmbeddingFunction(
-            model_name="all-MiniLM-L6-v2"
-        )
+        ef = embedding_functions.DefaultEmbeddingFunction()
         _collection = _chroma_client.get_or_create_collection(
             name="meeting_summaries",
             embedding_function=ef,
