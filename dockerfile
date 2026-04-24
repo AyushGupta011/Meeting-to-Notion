@@ -1,10 +1,13 @@
 FROM python:3.11-slim
 
 # System deps for audio processing
+ENV DEBIAN_FRONTEND=noninteractive
+# We skip the sed mirror switch unless you are behind a specific regional firewall
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     libsndfile1 \
     curl \
+    && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

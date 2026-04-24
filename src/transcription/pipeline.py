@@ -141,11 +141,11 @@ class DeepgramLiveTranscriber:
 class BatchTranscriber:
     """
     Transcribes a complete audio file after the meeting ends.
-    Strategy:
-      1. If Zoom provided their own transcript → parse it (fastest)
-      2. Else if AssemblyAI key available → use it (best diarization)
-      3. Else if local Whisper enabled → run it
-      4. Else → OpenAI Whisper API
+        Strategy:
+            1. If Zoom provided their own transcript → parse it (fastest)
+            2. Else if AssemblyAI key available → use it (best diarization)
+            3. Else if local Whisper enabled → run it
+            4. Else → OpenAI Whisper API
     """
 
     def __init__(self) -> None:
@@ -179,7 +179,10 @@ class BatchTranscriber:
 
         # Priority 3: Local Whisper
         if settings.use_local_whisper:
-            return await self._transcribe_whisper_local(audio_path)
+            try:
+                return await self._transcribe_whisper_local(audio_path)
+            except Exception as e:
+                logger.warning("batch.whisper_local_failed", error=_error_text(e))
 
         # Priority 4: OpenAI Whisper API
         if not settings.openai_api_key:
@@ -194,15 +197,35 @@ class BatchTranscriber:
         """AssemblyAI via REST API to control request payload fields."""
         headers = {"authorization": settings.assemblyai_api_key}
 
+        path = Path(audio_path)
+        if not path.exists():
+            raise RuntimeError(f"AssemblyAI input file does not exist: {audio_path}")
+
+        if path.stat().st_size <= 0:
+            raise RuntimeError(f"AssemblyAI input file is empty: {audio_path}")
+
+        async def read_file(path_obj: Path, chunk_size: int = 5 * 1024 * 1024):
+            import aiofiles
+
+            async with aiofiles.open(path_obj, "rb") as audio_file:
+                while True:
+                    data = await audio_file.read(chunk_size)
+                    if not data:
+                        break
+                    yield data
+
         async with httpx.AsyncClient(timeout=120) as client:
-            with open(audio_path, "rb") as f:
-                audio_bytes = f.read()
-                upload_resp = await client.post(
-                    "https://api.assemblyai.com/v2/upload",
-                    headers=headers,
-                    content=audio_bytes,
+            upload_resp = await client.post(
+                "https://api.assemblyai.com/v2/upload",
+                headers=headers,
+                content=read_file(path),
+            )
+
+            if upload_resp.status_code != 200:
+                raise RuntimeError(
+                    f"AssemblyAI upload failed ({upload_resp.status_code}): {upload_resp.text}"
                 )
-            upload_resp.raise_for_status()
+
             audio_url = upload_resp.json().get("upload_url")
             if not audio_url:
                 raise RuntimeError("AssemblyAI upload succeeded but upload_url missing")
@@ -220,7 +243,11 @@ class BatchTranscriber:
                 headers=headers,
                 json=transcript_payload,
             )
-            create_resp.raise_for_status()
+            if create_resp.status_code != 200:
+                raise RuntimeError(
+                    f"AssemblyAI transcript creation failed ({create_resp.status_code}): {create_resp.text}"
+                )
+
             transcript_id = create_resp.json().get("id")
             if not transcript_id:
                 raise RuntimeError("AssemblyAI transcript request missing id")

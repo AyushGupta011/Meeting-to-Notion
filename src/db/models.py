@@ -9,7 +9,7 @@ import uuid
 
 from sqlalchemy import (
     Boolean, Column, DateTime, Float, Integer,
-    String, Text, JSON, ForeignKey, Enum as SAEnum
+    String, Text, JSON, ForeignKey, Enum as SAEnum, text
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -91,6 +91,28 @@ class WebhookLog(Base):
     received_at = Column(DateTime, default=datetime.utcnow)
 
 
+class AppUser(Base):
+    """User account for extension auth (manual + Google OAuth)."""
+    __tablename__ = "app_users"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    email = Column(String(255), unique=True, nullable=False, index=True)
+    full_name = Column(String(255))
+    password_hash = Column(String(255), nullable=True)
+    auth_provider = Column(String(30), nullable=False, default="manual")
+    subscription_plan = Column(String(20), nullable=False, default="free")
+    payment_method = Column(String(50), nullable=True)
+    stripe_customer_id = Column(String(100), nullable=True)
+    stripe_subscription_id = Column(String(100), nullable=True)
+    notes_used_in_period = Column(Integer, nullable=False, default=0)
+    notes_period_start_at = Column(DateTime, nullable=True)
+    subscription_start_at = Column(DateTime, nullable=True)
+    subscription_renewal_at = Column(DateTime, nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 #Async engine
 _engine = None
 
@@ -112,6 +134,15 @@ async def init_db() -> None:
     engine = get_engine()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Keep startup resilient for existing databases that predate subscription fields.
+        await conn.execute(text("ALTER TABLE app_users ADD COLUMN IF NOT EXISTS subscription_plan VARCHAR(20) NOT NULL DEFAULT 'free'"))
+        await conn.execute(text("ALTER TABLE app_users ADD COLUMN IF NOT EXISTS payment_method VARCHAR(50)"))
+        await conn.execute(text("ALTER TABLE app_users ADD COLUMN IF NOT EXISTS stripe_customer_id VARCHAR(100)"))
+        await conn.execute(text("ALTER TABLE app_users ADD COLUMN IF NOT EXISTS stripe_subscription_id VARCHAR(100)"))
+        await conn.execute(text("ALTER TABLE app_users ADD COLUMN IF NOT EXISTS notes_used_in_period INTEGER NOT NULL DEFAULT 0"))
+        await conn.execute(text("ALTER TABLE app_users ADD COLUMN IF NOT EXISTS notes_period_start_at TIMESTAMP"))
+        await conn.execute(text("ALTER TABLE app_users ADD COLUMN IF NOT EXISTS subscription_start_at TIMESTAMP"))
+        await conn.execute(text("ALTER TABLE app_users ADD COLUMN IF NOT EXISTS subscription_renewal_at TIMESTAMP"))
 
 
 async def get_session() -> AsyncSession:

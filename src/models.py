@@ -101,6 +101,7 @@ class MeetingState(TypedDict, total=False):
     meeting_id: str
     source: MeetingSource
     processing_mode: ProcessingMode
+    client_credentials: Optional[dict[str, str]]
     title: Optional[str]
     host: Optional[str]
     host_email: Optional[str]

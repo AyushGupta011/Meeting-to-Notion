@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Yukt.ai</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="panel">
+      <header class="topbar">
+        <button id="close-popup" class="icon-btn" type="button" aria-label="Close">
+          &#10005;
+        </button>
+        <div class="brand-inline">
+          <img class="brand-mark" src="assets/yukt-logo-cropped.png" alt="Yukt.ai logo" />
+          <span class="brand-name" style="color: #4e5dfb; font-weight: bold;">Yukt</span>
+        </div>
+        <button id="open-options" class="icon-btn" type="button" aria-label="Settings">
+          &#9881;
+        </button>
+      </header>
+
+      <!-- UNAUTHENTICATED VIEW (Otter.ai style) -->
+      <div id="unauthenticated-view">
+        <h1 class="landing-title">Get real-time transcripts</h1>
+        <ul class="landing-list">
+          <li>
+            <span class="sparkle">&#10024;</span>
+            <p>Transcribe and summarize <strong>Google Meet & Zoom instantly.</strong></p>
+          </li>
+          <li>
+            <span class="sparkle">&#10024;</span>
+            <p>Convert <strong>YouTube, podcasts, lectures</strong> and <strong>audio on any page</strong> into text.</p>
+          </li>
+        </ul>
+        <div class="landing-actions">
+          <button id="login-btn" class="btn btn-outline">Sign in</button>
+          <button id="signup-btn" class="btn btn-primary">Sign up</button>
+        </div>
+      </div>
+
+      <!-- AUTHENTICATED RECORDER VIEW -->
+      <div id="authenticated-view" style="display: none;">
+        <h1>Record and transcribe audio from this tab</h1>
+        <p id="meeting-context" class="context">Checking tab...</p>
+
+        <div id="recording-indicator" class="recording-indicator" aria-live="polite">
+          <span id="recording-dot" class="recording-dot"></span>
+          <span id="recording-text" class="recording-text">Not recording</span>
+          <span id="recording-timer" class="recording-timer">00:00</span>
+        </div>
+
+        <section class="capture-options">
+          <div class="option-row">
+            <span class="option-label">Include microphone audio</span>
+            <label class="switch">
+              <input id="include-mic-toggle" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <p class="option-note">Microphone is optional when browser tab audio is enough.</p>
+        </section>
+
+        <div class="actions">
+          <button id="start-btn" class="btn btn-primary">Start recording</button>
+          <button id="stop-btn" class="btn btn-secondary" disabled>Stop</button>
+        </div>
+
+        <p id="status" class="status">Status: idle</p>
+        <p id="upload-info" class="upload-info"></p>
+      </div>
+
+    </main>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

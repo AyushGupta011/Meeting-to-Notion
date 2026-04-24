@@ -53,8 +53,11 @@ class NotionWriterAgent:
 
     def __init__(self) -> None:
         self._rate_limiter = NotionRateLimiter(settings.notion_rate_limit_per_second)
-        self._headers = {
-            "Authorization": f"Bearer {settings.notion_api_key}",
+
+    def _get_headers(self, access_token: str) -> dict:
+        token = access_token.strip() if access_token else ""
+        return {
+            "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
             "Notion-Version": NOTION_VERSION,
         }
@@ -63,6 +66,9 @@ class NotionWriterAgent:
     async def write_meeting(
         self,
         formatted_output: dict[str, Any],
+        notion_access_token: str,
+        meetings_db_id: str,
+        tasks_db_id: str,
         existing_page_id: Optional[str] = None,
     ) -> tuple[str, list[str]]:
         """
@@ -73,16 +79,16 @@ class NotionWriterAgent:
         is_partial = formatted_output.get("is_partial", False)
 
         if existing_page_id:
-            page_id = await self._update_meeting_page(existing_page_id, formatted_output)
+            page_id = await self._update_meeting_page(existing_page_id, formatted_output, notion_access_token, meetings_db_id)
         else:
-            page_id = await self._create_meeting_page(formatted_output)
+            page_id = await self._create_meeting_page(formatted_output, notion_access_token, meetings_db_id)
 
         # Create task pages (only for final, not partial)
         task_ids = []
-        if not is_partial:
+        if not is_partial and tasks_db_id:
             for task in formatted_output.get("action_items", []):
                 try:
-                    task_id = await self._create_task_page(task, page_id, formatted_output)
+                    task_id = await self._create_task_page(task, page_id, formatted_output, notion_access_token, tasks_db_id)
                     task_ids.append(task_id)
                 except Exception as e:
                     logger.warning("notion.task_create_failed", error=str(e), task=task.get("description", ""))
@@ -90,7 +96,7 @@ class NotionWriterAgent:
         return page_id, task_ids
 
     #Meeting page create / update
-    async def _create_meeting_page(self, data: dict) -> str:
+    async def _create_meeting_page(self, data: dict, token: str, db_id: str) -> str:
         is_partial = data.get("is_partial", False)
         title = data.get("title", "Meeting Notes")
         if is_partial:
@@ -100,26 +106,26 @@ class NotionWriterAgent:
         children = self._build_meeting_body(data)
 
         payload = {
-            "parent": {"database_id": settings.notion_meetings_db_id},
+            "parent": {"database_id": db_id},
             "properties": properties,
             "children": children,
         }
 
-        resp = await self._api_post("/pages", payload)
+        resp = await self._api_post("/pages", payload, token)
         page_id = resp["id"]
         logger.info("notion.page_created", page_id=page_id, title=title)
         return page_id
 
-    async def _update_meeting_page(self, page_id: str, data: dict) -> str:
+    async def _update_meeting_page(self, page_id: str, data: dict, token: str, db_id: str) -> str:
         """Update existing page properties and replace body blocks."""
         title = data.get("title", "Meeting Notes")
         properties = self._build_meeting_properties(data, title)
 
         # Update properties
-        await self._api_patch(f"/pages/{page_id}", {"properties": properties})
+        await self._api_patch(f"/pages/{page_id}", {"properties": properties}, token)
 
         # Replace all content blocks
-        await self._clear_page_blocks(page_id)
+        await self._clear_page_blocks(page_id, token)
         children = self._build_meeting_body(data)
 
         # Append in batches of 100 (Notion API limit)
@@ -128,18 +134,19 @@ class NotionWriterAgent:
             await self._api_patch(
                 f"/blocks/{page_id}/children",
                 {"children": batch},
+                token
             )
 
         logger.info("notion.page_updated", page_id=page_id, title=title)
         return page_id
 
-    async def _clear_page_blocks(self, page_id: str) -> None:
+    async def _clear_page_blocks(self, page_id: str, token: str) -> None:
         """Delete all child blocks from a page."""
-        blocks_resp = await self._api_get(f"/blocks/{page_id}/children")
+        blocks_resp = await self._api_get(f"/blocks/{page_id}/children", token)
         block_ids = [b["id"] for b in blocks_resp.get("results", [])]
         for bid in block_ids:
             try:
-                await self._api_delete(f"/blocks/{bid}")
+                await self._api_delete(f"/blocks/{bid}", token)
             except Exception:
                 pass
 
@@ -149,6 +156,8 @@ class NotionWriterAgent:
         task: dict,
         meeting_page_id: str,
         meeting_data: dict,
+        token: str,
+        db_id: str,
     ) -> str:
         properties: dict[str, Any] = {
             "Name": {
@@ -192,13 +201,13 @@ class NotionWriterAgent:
             ]
 
         payload = {
-            "parent": {"database_id": settings.notion_tasks_db_id},
+            "parent": {"database_id": db_id},
             "properties": properties,
         }
         if children:
             payload["children"] = children
 
-        resp = await self._api_post("/pages", payload)
+        resp = await self._api_post("/pages", payload, token)
         return resp["id"]
 
     #Notion block builders
@@ -358,13 +367,14 @@ class NotionWriterAgent:
         wait=wait_exponential(multiplier=2, min=2, max=60),
         retry=retry_if_exception_type((httpx.HTTPStatusError, httpx.TimeoutException)),
     )
-    async def _api_post(self, path: str, body: dict) -> dict:
+    async def _api_post(self, path: str, body: dict, token: str) -> dict:
         async with self._rate_limiter:
             async with httpx.AsyncClient(timeout=30) as client:
+                headers = self._get_headers(token)
                 resp = await client.post(
                     f"{NOTION_API_BASE}{path}",
                     json=body,
-                    headers=self._headers,
+                    headers=headers,
                 )
                 if resp.status_code == 429:
                     retry_after = int(resp.headers.get("Retry-After", "5"))
@@ -377,6 +387,7 @@ class NotionWriterAgent:
                         path=path,
                         status_code=resp.status_code,
                         response_text=resp.text[:2000],
+                        using_custom_token=bool(token and token != settings.notion_api_key)
                     )
                 resp.raise_for_status()
                 return resp.json()
@@ -386,13 +397,13 @@ class NotionWriterAgent:
         wait=wait_exponential(multiplier=2, min=2, max=60),
         retry=retry_if_exception_type((httpx.HTTPStatusError, httpx.TimeoutException)),
     )
-    async def _api_patch(self, path: str, body: dict) -> dict:
+    async def _api_patch(self, path: str, body: dict, token: str) -> dict:
         async with self._rate_limiter:
             async with httpx.AsyncClient(timeout=30) as client:
                 resp = await client.patch(
                     f"{NOTION_API_BASE}{path}",
                     json=body,
-                    headers=self._headers,
+                    headers=self._get_headers(token),
                 )
                 if resp.status_code >= 400:
                     logger.error(
@@ -404,22 +415,22 @@ class NotionWriterAgent:
                 resp.raise_for_status()
                 return resp.json()
 
-    async def _api_get(self, path: str) -> dict:
+    async def _api_get(self, path: str, token: str) -> dict:
         async with self._rate_limiter:
             async with httpx.AsyncClient(timeout=30) as client:
                 resp = await client.get(
                     f"{NOTION_API_BASE}{path}",
-                    headers=self._headers,
+                    headers=self._get_headers(token),
                 )
                 resp.raise_for_status()
                 return resp.json()
 
-    async def _api_delete(self, path: str) -> None:
+    async def _api_delete(self, path: str, token: str) -> None:
         async with self._rate_limiter:
             async with httpx.AsyncClient(timeout=30) as client:
                 resp = await client.delete(
                     f"{NOTION_API_BASE}{path}",
-                    headers=self._headers,
+                    headers=self._get_headers(token),
                 )
                 resp.raise_for_status()
 

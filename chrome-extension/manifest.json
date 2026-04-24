@@ -1,0 +1,62 @@
+{
+  "manifest_version": 3,
+  "name": "Yukt.ai: All-In-One AI Agent - Meetings & YouTube to Notion Notes",
+  "short_name": "Yukt",
+  "description": "Record and transcribe meetings or YouTube tab audio and send AI notes to Notion.",
+  "version": "1.0.1",
+  "permissions": [
+    "storage",
+    "offscreen",
+    "audioCapture",
+    "tabCapture",
+    "tabs",
+    "activeTab",
+    "notifications",
+    "identity"
+  ],
+  "host_permissions": [
+    "http://localhost:8000/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Yukt.ai",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "options_page": "options.html",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://meet.google.com/*",
+        "https://*.zoom.us/*",
+        "https://www.youtube.com/*",
+        "https://youtube.com/*",
+        "https://m.youtube.com/*",
+        "https://youtu.be/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://localhost:3000/*",
+        "https://yukt.ai/*"
+      ],
+      "js": ["auth-content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

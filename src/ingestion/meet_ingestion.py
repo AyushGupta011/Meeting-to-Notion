@@ -311,19 +311,25 @@ async def ingest_manual_upload(
     file_path: str,
     title: str = "Manual upload",
     meeting_id: Optional[str] = None,
+    client_credentials: Optional[dict] = None,
 ) -> str:
     import uuid
     mid = meeting_id or f"manual_{uuid.uuid4().hex[:8]}"
     redis = await get_redis()
+    
+    payload = {
+        "source": MeetingSource.MANUAL.value,
+        "audio_file_path": file_path,
+        "title": title,
+        "start_time": datetime.utcnow().isoformat(),
+    }
+    if client_credentials:
+        payload["client_credentials"] = client_credentials
+        
     await redis.publish_meeting_event(
         event_type="recording.completed",
         meeting_id=mid,
-        payload={
-            "source": MeetingSource.MANUAL.value,
-            "audio_file_path": file_path,
-            "title": title,
-            "start_time": datetime.utcnow().isoformat(),
-        },
+        payload=payload,
     )
     logger.info("ingestion.manual_upload", meeting_id=mid, file=file_path)
     return mid

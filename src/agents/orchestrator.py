@@ -22,6 +22,7 @@ from src.agents.memory_agent import (
     memory_retrieval_agent,
     memory_storage_agent,
 )
+from src.config import get_settings
 from src.models import MeetingState, MeetingStatus, ProcessingMode
 from src.notion.writer import NotionWriterAgent
 from src.transcription.pipeline import (
@@ -34,6 +35,7 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 notion_writer = NotionWriterAgent()
 batch_transcriber = BatchTranscriber()
+settings = get_settings()
 
 
 
@@ -169,10 +171,37 @@ async def notion_write_node(state: MeetingState) -> dict:
         return {"errors": (state.get("errors") or []) + ["No formatted output to write"]}
 
     existing_page_id = state.get("notion_page_id")  # set if partial page exists
+    
+    # Extract client specific notion credentials if passed down in state
+    client_credentials = state.get("client_credentials", {})
+    
+    # Prioritize client-provided credentials from the extension over .env settings
+    notion_access_token = client_credentials.get("notion_access_token")
+    meetings_db_id = client_credentials.get("notion_meetings_db_id")
+    tasks_db_id = client_credentials.get("notion_tasks_db_id")
+
+    logger.info(
+        "node.notion.credentials_check",
+        has_custom_token=bool(notion_access_token),
+        has_custom_meetings_db=bool(meetings_db_id),
+        has_custom_tasks_db=bool(tasks_db_id),
+        token_preview=f"{notion_access_token[:7]}..." if notion_access_token else "none"
+    )
+
+    # Fallback only if extension didn't provide them
+    if not notion_access_token:
+        notion_access_token = settings.notion_api_key
+    if not meetings_db_id:
+        meetings_db_id = settings.notion_meetings_db_id
+    if not tasks_db_id:
+        tasks_db_id = settings.notion_tasks_db_id
 
     try:
         page_id, task_ids = await notion_writer.write_meeting(
             formatted_output=formatted,
+            notion_access_token=notion_access_token,
+            meetings_db_id=meetings_db_id,
+            tasks_db_id=tasks_db_id,
             existing_page_id=existing_page_id,
         )
         logger.info(

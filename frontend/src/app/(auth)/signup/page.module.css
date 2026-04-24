@@ -1,0 +1,306 @@
+.pageWrapper {
+  background-color: #ffffff;
+  color: #1a1a1a;
+  height: 100vh;
+  width: 100vw;
+  position: fixed;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  z-index: 10;
+  font-family: var(--font-inter), sans-serif;
+  overflow: hidden;
+}
+
+.header {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 1.5rem 0;
+  border-bottom: 1px solid #eaeaea;
+  background-color: white;
+  z-index: 2;
+}
+
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+}
+
+.logoIcon {
+  font-weight: 800;
+  font-size: 24px;
+  color: #4e5dfb;
+}
+
+.mainContent {
+  flex: 1;
+  display: flex;
+  flex-direction: row;
+}
+
+/* Left side layout */
+.leftPanel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4rem 2rem;
+  background-color: #ffffff;
+}
+
+.authCard {
+  width: 100%;
+  max-width: 400px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.title {
+  font-size: 1.75rem;
+  font-weight: 600;
+  color: #111827;
+  margin-bottom: 1rem;
+}
+
+.subtitle {
+  font-size: 1rem;
+  color: #374151;
+  margin-bottom: 2rem;
+  text-align: center;
+}
+
+.boldText {
+  font-weight: 700;
+}
+
+.oauthGroup {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.oauthBtn {
+  width: 100%;
+  padding: 0.875rem;
+  border-radius: 4px;
+  border: 1px solid #d1d5db;
+  background: white;
+  color: #374151;
+  font-weight: 600;
+  font-size: 0.95rem;
+  cursor: pointer;
+  transition: all 0.2s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+}
+
+.oauthBtn:hover {
+  background: #f9fafb;
+}
+
+.iconColorGoogle { color: #DB4437; }
+.iconColorMs { color: #00A4EF; }
+
+.whyLink {
+  color: #6b7280;
+  font-size: 0.85rem;
+  margin-top: 1rem;
+  text-decoration: underline;
+  cursor: pointer;
+  background: none;
+  border: none;
+}
+
+.divider {
+  display: flex;
+  align-items: center;
+  text-align: center;
+  width: 100%;
+  margin: 2rem 0;
+  color: #6b7280;
+  font-size: 0.85rem;
+}
+
+.divider::before,
+.divider::after {
+  content: '';
+  flex: 1;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.divider span {
+  padding: 0 15px;
+}
+
+.linkGroup {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.5rem;
+  width: 100%;
+}
+
+.linkText {
+  color: #2563eb;
+  font-weight: 600;
+  font-size: 0.95rem;
+  cursor: pointer;
+  background: none;
+  border: none;
+  text-decoration: none;
+}
+
+.linkText:hover {
+  text-decoration: underline;
+}
+
+.plainText {
+  color: #6b7280;
+  font-size: 0.95rem;
+}
+
+.footerText {
+  margin-top: 3rem;
+  font-size: 0.8rem;
+  color: #6b7280;
+  text-align: center;
+  max-width: 350px;
+}
+
+.footerLink {
+  color: #2563eb;
+  text-decoration: none;
+}
+
+.footerLink:hover {
+  text-decoration: underline;
+}
+
+.successMsg {
+  background: rgba(34, 197, 94, 0.1);
+  border: 1px solid rgba(34, 197, 94, 0.3);
+  color: #166534;
+  padding: 0.75rem;
+  border-radius: 8px;
+  font-size: 0.875rem;
+  text-align: center;
+  margin-bottom: 1rem;
+  width: 100%;
+}
+
+/* Right side layout */
+.rightPanel {
+  flex: 1;
+  background-color: #fafafa;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 4rem 2rem;
+  border-left: 1px solid #f0f0f0;
+}
+
+.testimonialCard {
+  max-width: 450px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  margin-bottom: 4rem;
+}
+
+.authorInfo {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+}
+
+.avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background-color: #d1d5db;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: bold;
+  color: white;
+  overflow: hidden;
+}
+
+.authorDetails {
+  text-align: left;
+}
+
+.authorName {
+  font-weight: 700;
+  color: #1f2937;
+  font-size: 1rem;
+}
+
+.authorTitle {
+  color: #6b7280;
+  font-size: 0.875rem;
+}
+
+.quote {
+  font-size: 1.1rem;
+  color: #6b7280;
+  line-height: 1.6;
+  font-style: italic;
+}
+
+.featuredSection {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.5rem;
+}
+
+.featuredTitle {
+  font-weight: 600;
+  color: #374151;
+  font-size: 0.95rem;
+}
+
+.logoGrid {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2rem;
+  align-items: center;
+  max-width: 500px;
+}
+
+.pressLogo {
+  font-weight: 800;
+  font-size: 1.2rem;
+  color: #1f2937;
+  font-family: serif;
+}
+
+.pressLogoSmall {
+  font-weight: 700;
+  font-size: 1rem;
+  color: #1f2937;
+}
+
+/* Responsive adjustments */
+@media (max-width: 768px) {
+  .mainContent {
+    flex-direction: column;
+  }
+  .rightPanel {
+    display: none; /* Hide right panel on mobile like many split designs do */
+  }
+}

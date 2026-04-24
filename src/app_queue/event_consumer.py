@@ -118,6 +118,7 @@ async def _on_meeting_started(meeting_id: str, payload: dict) -> None:
         "title": payload.get("title", "Untitled meeting"),
         "host": payload.get("host_name", ""),
         "host_email": payload.get("host_email", ""),
+        "client_credentials": payload.get("client_credentials", {}),
         "participants": [],
         "start_time": _parse_dt(payload.get("start_time")),
         "status": MeetingStatus.INGESTING,
@@ -127,7 +128,7 @@ async def _on_meeting_started(meeting_id: str, payload: dict) -> None:
         "live_chunks_buffer": [],
         "action_items": [],
         "decisions": [],
-        "notion_task_ids": [],
+        "notion_task_ids": [],  
         "recurring_owners": {},
     }
 
@@ -177,6 +178,7 @@ async def _on_recording_completed(meeting_id: str, payload: dict) -> None:
         "title": payload.get("title") or existing_state.get("title", "Meeting"),
         "host": payload.get("host_email", "").split("@")[0] or existing_state.get("host", ""),
         "host_email": payload.get("host_email", "") or existing_state.get("host_email", ""),
+        "client_credentials": payload.get("client_credentials", existing_state.get("client_credentials", {})),
         "audio_file_path": payload.get("audio_file_path"),
         "recording_url": payload.get("transcript_url") or payload.get("audio_url"),
         "start_time": _parse_dt(payload.get("start_time")) or existing_state.get("start_time"),

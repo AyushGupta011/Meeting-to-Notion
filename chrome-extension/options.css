@@ -1,0 +1,301 @@
+:root {
+  --bg: #eef1f7;
+  --card: #ffffff;
+  --text: #1f2a3f;
+  --muted: #647089;
+  --line: #d8deeb;
+  --active: #2f6bff;
+  --inactive: #8a95a9;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  width: 360px;
+  min-width: 360px;
+  max-width: 360px;
+  font-family: "Segoe UI", Tahoma, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  padding: 10px;
+}
+
+.card {
+  width: 100%;
+  max-width: 360px;
+  margin: 0 auto;
+}
+
+.settings-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.icon-btn {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 10px;
+  background: #e2e6ef;
+  color: #444d62;
+  font-size: 18px;
+  cursor: pointer;
+}
+
+.settings-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand-avatar {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  display: inline-block;
+}
+
+.brand-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.setting-group {
+  margin-bottom: 12px;
+}
+
+.auth-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f8faff;
+  padding: 10px;
+  margin-bottom: 12px;
+}
+
+.auth-heading {
+  font-size: 14px;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.auth-state {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.auth-form {
+  display: grid;
+  gap: 8px;
+}
+
+.auth-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.subscription-panel {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.subscription-panel label {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  color: #59657f;
+  margin: 8px 0 4px;
+}
+
+.google-btn {
+  background: #1f2a3f;
+  color: #fff;
+}
+
+.integration-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.integration-item:last-child {
+  border-bottom: none;
+}
+
+.integration-item span {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.integration-item button {
+  padding: 6px 12px;
+  border: none;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+  background: #2f6bff;
+  color: white;
+}
+
+.setting-group label {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+select,
+input {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f3f5fa;
+  color: #29344b;
+  font-size: 14px;
+  padding: 8px 10px;
+  outline: none;
+}
+
+.setting-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin: 10px 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 44px;
+  height: 24px;
+  flex: 0 0 auto;
+}
+
+.switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.slider {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  background-color: var(--inactive);
+  border-radius: 999px;
+  transition: 0.2s;
+}
+
+.slider::before {
+  position: absolute;
+  content: "";
+  height: 18px;
+  width: 18px;
+  left: 3px;
+  top: 3px;
+  background-color: #ffffff;
+  border-radius: 50%;
+  transition: 0.2s;
+}
+
+.switch input:checked + .slider {
+  background-color: var(--active);
+}
+
+.switch input:checked + .slider::before {
+  transform: translateX(20px);
+}
+
+.dev-panel {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.actions-row {
+  margin-top: 12px;
+}
+
+.actions-row #save {
+  width: 100%;
+  margin-top: 0;
+}
+
+details summary {
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 700;
+  color: #3a4560;
+  margin-bottom: 10px;
+}
+
+details[open] label {
+  display: block;
+  margin-top: 10px;
+  margin-bottom: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #59657f;
+}
+
+details[open] input {
+  font-size: 14px;
+  padding: 9px 10px;
+  background: #fff;
+}
+
+button {
+  margin-top: 10px;
+  border: 0;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#save {
+  background: #2450e6;
+  color: #fff;
+}
+
+.logout-btn {
+  background: #e2e6ef;
+  color: #2f3a52;
+}
+
+.hidden {
+  display: none;
+}
+
+.managed {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f3f5fa;
+  padding: 10px;
+}
+
+.managed h2 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.managed-text,
+#status {
+  color: var(--muted);
+  font-size: 12px;
+}

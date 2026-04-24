@@ -167,10 +167,35 @@ curl -X POST "http://localhost:8000/api/test/simulate-zoom?event_type=recording.
 |--------|------|-------------|
 | `POST` | `/webhooks/zoom` | Zoom webhook receiver |
 | `POST` | `/api/upload` | Manual audio/video upload |
+| `POST` | `/api/extension/upload` | Chrome extension upload (meeting tab recording) |
 | `GET`  | `/api/status/{meeting_id}` | Check processing status |
 | `GET`  | `/api/stream/{meeting_id}` | SSE live updates |
 | `POST` | `/api/test/simulate-zoom` | Inject test event (dev only) |
 | `GET`  | `/health` | Health check |
+
+---
+
+## 🧩 Chrome Extension (Google Meet / Zoom)
+
+You can run this agent via the bundled Chrome extension in `chrome-extension/`.
+
+High-level flow:
+
+1. Extension captures tab stream in MV3 using `tabCapture.getMediaStreamId` + offscreen recording
+2. Extension uploads recording to `POST /api/extension/upload`
+3. Existing backend pipeline transcribes and writes notes/tasks to Notion
+
+Quick setup:
+
+1. Add optional auth key to `.env`:
+   ```env
+   EXTENSION_SHARED_SECRET=your_strong_random_secret
+   ```
+2. Run backend: `uvicorn src.main:app --reload`
+3. Load unpacked extension from `chrome-extension/` in `chrome://extensions`
+4. In extension settings, set API URL and shared key
+
+Detailed steps: see `CHROME_EXTENSION.md`.
 
 ---
 

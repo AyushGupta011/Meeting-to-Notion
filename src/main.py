@@ -11,17 +11,28 @@ Wires together:
 """
 
 import asyncio
+import hashlib
+import hmac
 import os
 import sys
 import tempfile
+import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
+from urllib.parse import urlencode, urlparse
 
 import aiofiles
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+import httpx
+import razorpay
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import RedirectResponse
+from jose import JWTError, jwt
+from passlib.context import CryptContext
+from pydantic import BaseModel
+from sqlalchemy import select
 
 # Allow running this file directly: `python main.py` from inside `src`.
 if __package__ in (None, ""):
@@ -30,6 +41,7 @@ if __package__ in (None, ""):
         sys.path.insert(0, repo_root)
 
 from src.config import get_settings
+from src.db.models import AppUser, get_session, init_db
 from src.ingestion.meet_ingestion import GoogleMeetDrivePoller, ingest_manual_upload
 from src.ingestion.zoom_ingestion import router as zoom_router
 from src.app_queue.event_consumer import start_event_consumer
@@ -42,6 +54,282 @@ settings = get_settings()
 
 # Background tasks handle
 _background_tasks: list[asyncio.Task] = []
+_jwt_algorithm = "HS256"
+_google_oauth_state_ttl_seconds = 600
+pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
+
+
+class AuthRequest(BaseModel):   
+    email: str
+    password: str
+    full_name: Optional[str] = None
+
+
+class SubscriptionRequest(BaseModel):
+    plan: Literal["free", "weekly", "monthly", "yearly"]
+    payment_method: Optional[str] = None
+
+
+class BillingCheckoutRequest(BaseModel):
+    plan: Literal["weekly", "monthly", "yearly"]
+    redirect_to: str
+
+
+class BillingCheckoutResponse(BaseModel):
+    checkout_url: str
+    session_id: str
+
+
+class BillingConfirmRequest(BaseModel):
+    session_id: str
+
+
+class UserProfile(BaseModel):
+    id: str
+    email: str
+    full_name: Optional[str] = None
+    provider: str
+    subscription_plan: str
+    payment_method: Optional[str] = None
+    notes_used_in_period: int
+    notes_limit: Optional[int] = None
+    notes_period_start_at: Optional[datetime] = None
+    notes_period_end_at: Optional[datetime] = None
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserProfile
+
+
+_PLAN_NOTE_LIMITS: dict[str, Optional[int]] = {
+    "free": None,  # Temporarily set to unlimited (free for all)
+    "weekly": 14,
+    "monthly": 80,
+    "yearly": None,
+}
+
+_PLAN_PERIOD_DAYS: dict[str, int] = {
+    "free": 7,
+    "weekly": 7,
+    "monthly": 30,
+    "yearly": 365,
+}
+
+_PLAN_TO_RAZORPAY_PLAN_ATTR: dict[str, str] = {
+    "weekly": "razorpay_weekly_plan_id",
+    "monthly": "razorpay_monthly_plan_id",
+    "yearly": "razorpay_yearly_plan_id",
+}
+
+
+def _is_supported_upload_content_type(content_type: Optional[str]) -> bool:
+    """Accept known media types and tolerate optional codec parameters."""
+    if not content_type:
+        return False
+
+    base_type = content_type.lower().split(";", 1)[0].strip()
+    allowed_types = {
+        "audio/mpeg",
+        "audio/mp4",
+        "audio/wav",
+        "video/mp4",
+        "audio/webm",
+        "video/webm",
+        "audio/x-m4a",
+    }
+    return base_type in allowed_types
+
+
+def _normalize_email(email: str) -> str:
+    return str(email or "").strip().lower()
+
+
+def _utc_now() -> datetime:
+    return datetime.utcnow()
+
+
+def _period_end_for_plan(plan: str, period_start: Optional[datetime]) -> Optional[datetime]:
+    days = _PLAN_PERIOD_DAYS.get(plan, 7)
+    if not period_start:
+        return None
+    return period_start + timedelta(days=days)
+
+
+def _refresh_user_quota_window(user: AppUser, now: Optional[datetime] = None) -> None:
+    current = now or _utc_now()
+    plan = str(user.subscription_plan or "free")
+    period_days = _PLAN_PERIOD_DAYS.get(plan, 7)
+
+    if not user.notes_period_start_at:
+        user.notes_period_start_at = current
+        user.notes_used_in_period = int(user.notes_used_in_period or 0)
+        return
+
+    if user.notes_period_start_at + timedelta(days=period_days) <= current:
+        user.notes_period_start_at = current
+        user.notes_used_in_period = 0
+
+
+def _quota_status(user: AppUser) -> tuple[bool, Optional[int], int, Optional[datetime]]:
+    _refresh_user_quota_window(user)
+    plan = str(user.subscription_plan or "free")
+    limit = _PLAN_NOTE_LIMITS.get(plan, 3)
+    used = int(user.notes_used_in_period or 0)
+    period_end = _period_end_for_plan(plan, user.notes_period_start_at)
+
+    if limit is None:
+        return True, None, used, period_end
+
+    remaining = max(limit - used, 0)
+    allowed = used < limit
+    return allowed, remaining, used, period_end
+
+
+def _create_access_token(user: AppUser) -> str:
+    now = int(time.time())
+    payload = {
+        "sub": str(user.id),
+        "email": user.email,
+        "provider": user.auth_provider,
+        "iat": now,
+        "exp": now + (settings.auth_jwt_expire_minutes * 60),
+    }
+    return jwt.encode(payload, settings.secret_key, algorithm=_jwt_algorithm)
+
+
+def _decode_access_token(token: str) -> dict:
+    try:
+        return jwt.decode(token, settings.secret_key, algorithms=[_jwt_algorithm])
+    except JWTError as exc:
+        raise HTTPException(status_code=401, detail="Invalid auth token") from exc
+
+
+def _user_to_profile(user: AppUser) -> UserProfile:
+    _refresh_user_quota_window(user)
+    plan = str(user.subscription_plan or "free")
+    return UserProfile(
+        id=str(user.id),
+        email=user.email,
+        full_name=user.full_name,
+        provider=user.auth_provider,
+        subscription_plan=plan,
+        payment_method=user.payment_method,
+        notes_used_in_period=int(user.notes_used_in_period or 0),
+        notes_limit=_PLAN_NOTE_LIMITS.get(plan, 3),
+        notes_period_start_at=user.notes_period_start_at,
+        notes_period_end_at=_period_end_for_plan(plan, user.notes_period_start_at),
+    )
+
+
+def _is_allowed_extension_redirect(redirect_to: str) -> bool:
+    from urllib.parse import unquote
+    
+    # Try fully decoding the string in case it somehow arrived double-encoded
+    decoded = unquote(str(redirect_to or ""))
+    parsed = urlparse(decoded)
+    
+    # Allow Chrome, Edge/Chromium, and Firefox extensions
+    if parsed.scheme in {"chrome-extension", "extension", "moz-extension"}:
+        return True
+        
+    if parsed.scheme in {"http", "https"} and parsed.netloc in {
+        "localhost",
+        "127.0.0.1",
+        "localhost:8000",
+        "127.0.0.1:8000",
+        "localhost:3000",
+        "127.0.0.1:3000",
+    }:
+        return True
+    return False
+
+
+def _append_query(url: str, values: dict[str, str]) -> str:
+    separator = "&" if "?" in url else "?"
+    return f"{url}{separator}{urlencode(values)}"
+
+
+def _get_razorpay_client() -> razorpay.Client:
+    if not settings.razorpay_key_id or not settings.razorpay_key_secret:
+        raise HTTPException(status_code=503, detail="Razorpay is not configured on server")
+    return razorpay.Client(auth=(settings.razorpay_key_id, settings.razorpay_key_secret))
+
+
+def _razorpay_plan_id_for_plan(plan: str) -> str:
+    attr = _PLAN_TO_RAZORPAY_PLAN_ATTR.get(plan)
+    if not attr:
+        raise HTTPException(status_code=400, detail="Unsupported paid plan")
+    plan_id = str(getattr(settings, attr, "") or "").strip()
+    if not plan_id:
+        raise HTTPException(status_code=503, detail=f"Razorpay plan is not configured for {plan} plan")
+    return plan_id
+
+
+def _plan_from_razorpay_plan_id(plan_id: str) -> Optional[str]:
+    normalized = str(plan_id or "").strip()
+    for plan, attr in _PLAN_TO_RAZORPAY_PLAN_ATTR.items():
+        if normalized and normalized == str(getattr(settings, attr, "") or "").strip():
+            return plan
+    return None
+
+
+def _format_price_label(amount_subunits: int, currency: str, period: str) -> str:
+    currency_code = str(currency or "INR").upper()
+    symbol = "₹" if currency_code == "INR" else f"{currency_code} "
+    major = amount_subunits / 100
+    if major.is_integer():
+        amount_text = f"{int(major)}"
+    else:
+        amount_text = f"{major:.2f}"
+
+    period_map = {
+        "weekly": "week",
+        "monthly": "month",
+        "yearly": "year",
+    }
+    period_label = period_map.get(period, period)
+    return f"{symbol}{amount_text}/{period_label}"
+
+
+async def _get_current_user_from_bearer(authorization: Optional[str]) -> AppUser:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+
+    token = authorization.split(" ", 1)[1].strip()
+    claims = _decode_access_token(token)
+    email = _normalize_email(claims.get("email", ""))
+    if not email:
+        raise HTTPException(status_code=401, detail="Invalid auth token")
+
+    session = await get_session()
+    async with session:
+        user = await session.scalar(select(AppUser).where(AppUser.email == email))
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        return user
+
+
+def _activate_paid_plan(
+    user: AppUser,
+    plan: str,
+    now: datetime,
+    billing_customer_id: Optional[str] = None,
+    billing_subscription_id: Optional[str] = None,
+    renewal_at: Optional[datetime] = None,
+) -> None:
+    user.subscription_plan = plan
+    user.payment_method = "razorpay"
+    user.subscription_start_at = now
+    user.subscription_renewal_at = renewal_at or (now + timedelta(days=_PLAN_PERIOD_DAYS[plan]))
+    user.notes_period_start_at = now
+    user.notes_used_in_period = 0
+    # Kept existing DB columns for backward compatibility with deployed schema.
+    if billing_customer_id:
+        user.stripe_customer_id = billing_customer_id
+    if billing_subscription_id:
+        user.stripe_subscription_id = billing_subscription_id
 
 
 @asynccontextmanager
@@ -52,6 +340,9 @@ async def lifespan(app: FastAPI):
 
     # Connect Redis
     redis = await get_redis()
+
+    # Ensure relational tables are ready.
+    await init_db()
 
     # Start event consumer worker
     consumer_task = asyncio.create_task(start_event_consumer())
@@ -125,6 +416,484 @@ async def root():
     return {"service": "Meeting → Notion Agent", "status": "running"}
 
 
+@app.post("/api/auth/signup", response_model=AuthResponse, tags=["auth"])
+async def auth_signup(payload: AuthRequest):
+    email = _normalize_email(payload.email)
+    password = str(payload.password or "")
+    full_name = str(payload.full_name or "").strip() or None
+
+    if "@" not in email:
+        raise HTTPException(status_code=400, detail="Valid email is required")
+    if len(password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+
+    session = await get_session()
+    async with session:
+        existing = await session.scalar(select(AppUser).where(AppUser.email == email))
+        if existing:
+            raise HTTPException(status_code=409, detail="Email already registered")
+
+        user = AppUser(
+            email=email,
+            full_name=full_name,
+            password_hash=pwd_context.hash(password),
+            auth_provider="manual",
+            subscription_plan="free",
+            notes_used_in_period=0,
+            notes_period_start_at=_utc_now(),
+            subscription_start_at=_utc_now(),
+            subscription_renewal_at=_utc_now() + timedelta(days=_PLAN_PERIOD_DAYS["free"]),
+        )
+        session.add(user)
+        await session.commit()
+        await session.refresh(user)
+
+    token = _create_access_token(user)
+    return AuthResponse(access_token=token, user=_user_to_profile(user))
+
+
+@app.post("/api/auth/login", response_model=AuthResponse, tags=["auth"])
+async def auth_login(payload: AuthRequest):
+    email = _normalize_email(payload.email)
+    password = str(payload.password or "")
+
+    if not email or not password:
+        raise HTTPException(status_code=400, detail="Email and password are required")
+
+    session = await get_session()
+    async with session:
+        user = await session.scalar(select(AppUser).where(AppUser.email == email))
+        if not user or not user.password_hash or not pwd_context.verify(password, user.password_hash):
+            raise HTTPException(status_code=401, detail="Invalid credentials")
+
+    token = _create_access_token(user)
+    return AuthResponse(access_token=token, user=_user_to_profile(user))
+
+
+@app.get("/api/auth/google/start", tags=["auth"])
+async def auth_google_start(redirect_to: str):
+    if not settings.google_oauth_client_id or not settings.google_oauth_client_secret:
+        raise HTTPException(status_code=500, detail="Google OAuth is not configured on server")
+
+    if not _is_allowed_extension_redirect(redirect_to):
+        raise HTTPException(status_code=400, detail="Invalid redirect target")
+
+    now = int(time.time())
+    state_token = jwt.encode(
+        {
+            "redirect_to": redirect_to,
+            "scope": "google_oauth",
+            "iat": now,
+            "exp": now + _google_oauth_state_ttl_seconds,
+        },
+        settings.secret_key,
+        algorithm=_jwt_algorithm,
+    )
+
+    params = urlencode(
+        {
+            "client_id": settings.google_oauth_client_id,
+            "redirect_uri": settings.google_oauth_callback_url,
+            "response_type": "code",
+            "scope": "openid email profile",
+            "access_type": "offline",
+            "prompt": "consent",
+            "state": state_token,
+        }
+    )
+    auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?{params}"
+    return RedirectResponse(url=auth_url)
+
+
+@app.get("/api/auth/google/callback", tags=["auth"])
+async def auth_google_callback(code: str, state: str):
+    try:
+        state_data = jwt.decode(state, settings.secret_key, algorithms=[_jwt_algorithm])
+    except JWTError as exc:
+        raise HTTPException(status_code=400, detail="Invalid OAuth state") from exc
+
+    redirect_to = str(state_data.get("redirect_to") or "")
+    if state_data.get("scope") != "google_oauth" or not _is_allowed_extension_redirect(redirect_to):
+        raise HTTPException(status_code=400, detail="Invalid OAuth state")
+
+    token_payload = {
+        "code": code,
+        "client_id": settings.google_oauth_client_id,
+        "client_secret": settings.google_oauth_client_secret,
+        "redirect_uri": settings.google_oauth_callback_url,
+        "grant_type": "authorization_code",
+    }
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        token_response = await client.post("https://oauth2.googleapis.com/token", data=token_payload)
+        if token_response.status_code >= 400:
+            raise HTTPException(status_code=401, detail="Google token exchange failed")
+        token_data = token_response.json()
+        google_access_token = token_data.get("access_token")
+        if not google_access_token:
+            raise HTTPException(status_code=401, detail="Google token exchange failed")
+
+        userinfo_response = await client.get(
+            "https://www.googleapis.com/oauth2/v3/userinfo",
+            headers={"Authorization": f"Bearer {google_access_token}"},
+        )
+        if userinfo_response.status_code >= 400:
+            raise HTTPException(status_code=401, detail="Failed to fetch Google profile")
+        userinfo = userinfo_response.json()
+
+    email = _normalize_email(userinfo.get("email", ""))
+    full_name = str(userinfo.get("name") or "").strip() or None
+    if not email:
+        raise HTTPException(status_code=400, detail="Google account email not found")
+
+    session = await get_session()
+    async with session:
+        user = await session.scalar(select(AppUser).where(AppUser.email == email))
+        if not user:
+            user = AppUser(
+                email=email,
+                full_name=full_name,
+                auth_provider="google",
+                password_hash=None,
+                subscription_plan="free",
+                notes_used_in_period=0,
+                notes_period_start_at=_utc_now(),
+                subscription_start_at=_utc_now(),
+                subscription_renewal_at=_utc_now() + timedelta(days=_PLAN_PERIOD_DAYS["free"]),
+            )
+            session.add(user)
+        else:
+            user.full_name = full_name or user.full_name
+            user.auth_provider = "google"
+
+        await session.commit()
+        await session.refresh(user)
+
+    app_token = _create_access_token(user)
+    redirect_url = _append_query(
+        redirect_to,
+        {
+            "auth_token": app_token,
+            "user_email": user.email,
+            "user_name": user.full_name or "",
+            "provider": "google",
+        },
+    )
+    
+    # Return an HTML page requesting manual click. 
+    # (Automatic meta-refresh or JS redirects to chrome-extension:// schemes are blocked 
+    # by Chrome as 'invalid', and standard 307s are blocked by Brave Shields).
+    html_content = f"""
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <title>Login Successful</title>
+      </head>
+      <body style="font-family: sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; background-color: #121212; color: #ffffff;">
+        <div style="text-align: center; background: #1e1e1e; padding: 40px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.5);">
+          <h2 style="margin-top: 0; color: #4cd137;">Login Successful!</h2>
+          <p style="color: #aaaaaa; margin-bottom: 24px;">Your account has been securely authenticated.</p>
+          <a href="{redirect_url}" style="display: inline-block; padding: 12px 24px; background: #6c5ce7; color: white; text-decoration: none; border-radius: 8px; font-weight: bold; margin-top: 10px;">Return to Extension</a>
+        </div>
+      </body>
+    </html>
+    """
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse(content=html_content)
+
+
+@app.get("/api/auth/me", response_model=UserProfile, tags=["auth"])
+async def auth_me(authorization: Optional[str] = Header(default=None, alias="Authorization")):
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+
+    token = authorization.split(" ", 1)[1].strip()
+    claims = _decode_access_token(token)
+    email = _normalize_email(claims.get("email", ""))
+    if not email:
+        raise HTTPException(status_code=401, detail="Invalid auth token")
+
+    session = await get_session()
+    async with session:
+        user = await session.scalar(select(AppUser).where(AppUser.email == email))
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        return _user_to_profile(user)
+
+
+@app.get("/api/billing/plans", tags=["billing"])
+async def billing_plans():
+    plans: dict[str, dict[str, Optional[str]]] = {
+        "free": {
+            "plan": "free",
+            "price_label": "₹0",
+            "notes_label": "3 notes/week",
+        },
+        "weekly": {
+            "plan": "weekly",
+            "price_label": "Shown at checkout",
+            "notes_label": "14 notes/week",
+        },
+        "monthly": {
+            "plan": "monthly",
+            "price_label": "Shown at checkout",
+            "notes_label": "80 notes/month",
+        },
+        "yearly": {
+            "plan": "yearly",
+            "price_label": "Shown at checkout",
+            "notes_label": "Unlimited/year",
+        },
+    }
+
+    try:
+        client = _get_razorpay_client()
+    except HTTPException:
+        return {"plans": plans}
+
+    for paid_plan in ("weekly", "monthly", "yearly"):
+        try:
+            plan_id = _razorpay_plan_id_for_plan(paid_plan)
+            razorpay_plan = client.plan.fetch(plan_id)
+            item = razorpay_plan.get("item") or {}
+            amount = int(item.get("amount") or 0)
+            currency = str(item.get("currency") or "INR")
+            if amount > 0:
+                plans[paid_plan]["price_label"] = _format_price_label(amount, currency, paid_plan)
+        except Exception:
+            continue
+
+    return {"plans": plans}
+
+
+@app.post("/api/billing/checkout-session", response_model=BillingCheckoutResponse, tags=["billing"])
+async def billing_checkout_session(
+    payload: BillingCheckoutRequest,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    client = _get_razorpay_client()
+    if not _is_allowed_extension_redirect(payload.redirect_to):
+        raise HTTPException(status_code=400, detail="Invalid redirect target")
+
+    user = await _get_current_user_from_bearer(authorization)
+    now = _utc_now()
+    plan = payload.plan
+    razorpay_plan_id = _razorpay_plan_id_for_plan(plan)
+
+    try:
+        subscription = client.subscription.create(
+            {
+                "plan_id": razorpay_plan_id,
+                "customer_notify": 1,
+                "total_count": 1,
+                "quantity": 1,
+                "notes": {
+                "app_user_id": str(user.id),
+                "app_user_email": user.email,
+                "plan": plan,
+                "created_at": now.isoformat(),
+            },
+                "expire_by": int((now + timedelta(hours=1)).timestamp()),
+            }
+        )
+
+        subscription_id = str(subscription.get("id") or "")
+        if not subscription_id:
+            raise HTTPException(status_code=502, detail="Failed to create Razorpay subscription")
+
+        callback_url = _append_query(
+            payload.redirect_to,
+            {
+                "billing_status": "success",
+                "billing_session_id": subscription_id,
+            },
+        )
+
+        client.subscription.edit(
+            subscription_id,
+            {
+                "notes": {
+                    "app_user_id": str(user.id),
+                    "app_user_email": user.email,
+                    "plan": plan,
+                    "callback_url": callback_url,
+                },
+            },
+        )
+
+        short_url = str(subscription.get("short_url") or "").strip()
+        checkout_url = short_url or callback_url
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to create Razorpay checkout: {exc}") from exc
+
+    return BillingCheckoutResponse(checkout_url=checkout_url, session_id=subscription_id)
+
+
+@app.post("/api/billing/confirm", response_model=UserProfile, tags=["billing"])
+async def billing_confirm(
+    payload: BillingConfirmRequest,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    client = _get_razorpay_client()
+    user = await _get_current_user_from_bearer(authorization)
+
+    try:
+        subscription = client.subscription.fetch(payload.session_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid Razorpay subscription: {exc}") from exc
+
+    subscription_status = str(subscription.get("status") or "").strip().lower()
+    if subscription_status not in {"authenticated", "active", "completed", "charged"}:
+        raise HTTPException(status_code=400, detail="Razorpay subscription payment is not completed yet")
+
+    notes = subscription.get("notes") or {}
+    session_user_email = _normalize_email(notes.get("app_user_email", ""))
+    plan = str(notes.get("plan") or "").strip()
+
+    if not plan:
+        plan_id = str(subscription.get("plan_id") or "").strip()
+        plan = _plan_from_razorpay_plan_id(plan_id) or ""
+
+    if session_user_email and session_user_email != user.email:
+        raise HTTPException(status_code=403, detail="Checkout session does not belong to authenticated user")
+    if plan not in {"weekly", "monthly", "yearly"}:
+        raise HTTPException(status_code=400, detail="Plan metadata missing from Razorpay subscription")
+
+    billing_subscription_id = str(subscription.get("id") or "")
+    billing_customer_id = str(subscription.get("customer_id") or "")
+
+    renewal_at = None
+    period_end = subscription.get("current_end")
+    if period_end:
+        renewal_at = datetime.fromtimestamp(int(period_end), tz=timezone.utc)
+
+    now = _utc_now()
+    session = await get_session()
+    async with session:
+        db_user = await session.scalar(select(AppUser).where(AppUser.id == user.id))
+        if not db_user:
+            raise HTTPException(status_code=401, detail="User not found")
+
+        _activate_paid_plan(
+            db_user,
+            plan=plan,
+            now=now,
+            billing_customer_id=billing_customer_id or None,
+            billing_subscription_id=billing_subscription_id or None,
+            renewal_at=renewal_at,
+        )
+
+        await session.commit()
+        await session.refresh(db_user)
+        return _user_to_profile(db_user)
+
+
+@app.post("/api/webhooks/razorpay", tags=["billing"])
+async def razorpay_webhook(
+    request: Request,
+    razorpay_signature: Optional[str] = Header(default=None, alias="X-Razorpay-Signature"),
+):
+    payload = await request.body()
+
+    if settings.razorpay_webhook_secret:
+        computed = hmac.new(
+            key=settings.razorpay_webhook_secret.encode("utf-8"),
+            msg=payload,
+            digestmod=hashlib.sha256,
+        ).hexdigest()
+        if not razorpay_signature or not hmac.compare_digest(computed, razorpay_signature):
+            raise HTTPException(status_code=400, detail="Invalid Razorpay webhook signature")
+
+    try:
+        event = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid Razorpay webhook payload: {exc}") from exc
+
+    event_type = str(event.get("event") or "")
+    payload_entity = event.get("payload") or {}
+    subscription_entity = (payload_entity.get("subscription") or {}).get("entity") or {}
+
+    if event_type in {"subscription.activated", "subscription.charged", "subscription.authenticated", "subscription.completed"}:
+        billing_customer_id = str(subscription_entity.get("customer_id") or "")
+        billing_subscription_id = str(subscription_entity.get("id") or "")
+        renewal_at = None
+        current_end = subscription_entity.get("current_end")
+        if current_end:
+            renewal_at = datetime.fromtimestamp(int(current_end), tz=timezone.utc)
+
+        notes = subscription_entity.get("notes") or {}
+        plan = str(notes.get("plan") or "").strip() or None
+        if not plan:
+            plan = _plan_from_razorpay_plan_id(str(subscription_entity.get("plan_id") or "").strip())
+
+        session = await get_session()
+        async with session:
+            db_user = None
+            if billing_customer_id:
+                db_user = await session.scalar(select(AppUser).where(AppUser.stripe_customer_id == billing_customer_id))
+
+            if db_user and plan in {"weekly", "monthly", "yearly"}:
+                _activate_paid_plan(
+                    db_user,
+                    plan=plan,
+                    now=_utc_now(),
+                    billing_customer_id=billing_customer_id,
+                    billing_subscription_id=billing_subscription_id or None,
+                    renewal_at=renewal_at,
+                )
+                await session.commit()
+
+    if event_type in {"subscription.cancelled", "subscription.halted"}:
+        billing_customer_id = str(subscription_entity.get("customer_id") or "")
+        if billing_customer_id:
+            session = await get_session()
+            async with session:
+                db_user = await session.scalar(select(AppUser).where(AppUser.stripe_customer_id == billing_customer_id))
+                if db_user:
+                    now = _utc_now()
+                    db_user.subscription_plan = "free"
+                    db_user.payment_method = None
+                    db_user.subscription_start_at = now
+                    db_user.subscription_renewal_at = now + timedelta(days=_PLAN_PERIOD_DAYS["free"])
+                    db_user.notes_period_start_at = now
+                    db_user.notes_used_in_period = 0
+                    db_user.stripe_subscription_id = None
+                    await session.commit()
+
+    return {"received": True}
+
+
+@app.post("/api/auth/subscribe", response_model=UserProfile, tags=["auth"])
+async def auth_subscribe(
+    payload: SubscriptionRequest,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    user = await _get_current_user_from_bearer(authorization)
+
+    plan = payload.plan
+    if plan != "free":
+        raise HTTPException(status_code=400, detail="Paid plans must be activated via Razorpay checkout")
+
+    now = _utc_now()
+    session = await get_session()
+    async with session:
+        db_user = await session.scalar(select(AppUser).where(AppUser.id == user.id))
+        if not db_user:
+            raise HTTPException(status_code=401, detail="User not found")
+
+        db_user.subscription_plan = plan
+        db_user.payment_method = None
+        db_user.subscription_start_at = now
+        db_user.subscription_renewal_at = now + timedelta(days=_PLAN_PERIOD_DAYS[plan])
+        db_user.notes_period_start_at = now
+        db_user.notes_used_in_period = 0
+        db_user.stripe_subscription_id = None
+
+        await session.commit()
+        await session.refresh(db_user)
+        return _user_to_profile(db_user)
+
+
 #Manual upload endpoint (for testing + Google Meet workaround)
 
 @app.post("/api/upload", tags=["ingestion"])
@@ -137,13 +906,7 @@ async def upload_recording(
     Upload an audio/video file to trigger the full processing pipeline.
     Accepts: .mp4, .m4a, .mp3, .wav, .webm
     """
-    allowed_types = {
-        "audio/mpeg", "audio/mp4", "audio/wav",
-        "video/mp4", "audio/webm", "video/webm",
-        "audio/x-m4a",
-    }
-
-    if file.content_type not in allowed_types:
+    if not _is_supported_upload_content_type(file.content_type):
         raise HTTPException(
             status_code=400,
             detail=f"Unsupported file type: {file.content_type}. Allowed: mp4, m4a, mp3, wav, webm",
@@ -153,19 +916,19 @@ async def upload_recording(
 
     # Save to temp directory
     suffix = Path(file.filename or "recording.mp4").suffix
-    tmp = tempfile.NamedTemporaryFile(
-        delete=False,
+    fd, tmp_name = tempfile.mkstemp(
         dir="/tmp/meeting_recordings",
         suffix=suffix,
     )
+    os.close(fd)
 
     content = await file.read()
-    async with aiofiles.open(tmp.name, "wb") as f:
+    async with aiofiles.open(tmp_name, "wb") as f:
         await f.write(content)
 
     # Push to queue
     mid = await ingest_manual_upload(
-        file_path=tmp.name,
+        file_path=tmp_name,
         title=title,
         meeting_id=meeting_id,
     )
@@ -175,6 +938,124 @@ async def upload_recording(
         "meeting_id": mid,
         "status": "queued",
         "message": "Recording uploaded. Processing will begin shortly.",
+    }
+
+
+@app.post("/api/extension/upload", tags=["ingestion"])
+async def upload_recording_from_extension(
+    file: UploadFile = File(...),
+    title: str = Form(default="Chrome meeting recording"),
+    meeting_id: Optional[str] = Form(default=None),
+    source_url: Optional[str] = Form(default=None),
+    extension_key: Optional[str] = Header(default=None, alias="X-Extension-Key"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    notion_access_token: Optional[str] = Header(default=None, alias="X-Notion-Access-Token"),
+    notion_meetings_db_id: Optional[str] = Header(default=None, alias="X-Notion-Meetings-Db-Id"),
+    notion_tasks_db_id: Optional[str] = Header(default=None, alias="X-Notion-Tasks-Db-Id"),
+):
+    """
+    Upload endpoint intended for Chrome extension clients.
+    Uses shared secret and/or bearer token auth depending on server config.
+    """
+    user: Optional[AppUser] = None
+    user_email = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+        claims = _decode_access_token(token)
+        user_email = _normalize_email(claims.get("email", ""))
+
+    required_secret = settings.extension_shared_secret.strip()
+    if required_secret:
+        has_valid_key = bool(extension_key and extension_key == required_secret)
+        has_valid_bearer = bool(user_email)
+
+        if not has_valid_key and not has_valid_bearer:
+            raise HTTPException(status_code=401, detail="Invalid extension credentials")
+
+    if not user_email:
+        raise HTTPException(status_code=401, detail="Bearer token is required for note quota enforcement")
+
+    session = await get_session()
+    async with session:
+        user = await session.scalar(select(AppUser).where(AppUser.email == user_email))
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+
+        allowed, remaining, used, period_end = _quota_status(user)
+        if not allowed:
+            limit = _PLAN_NOTE_LIMITS.get(str(user.subscription_plan or "free"), 3)
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "message": "Note quota exceeded for current plan",
+                    "subscription_plan": user.subscription_plan,
+                    "notes_limit": limit,
+                    "notes_used_in_period": used,
+                    "notes_remaining": remaining,
+                    "notes_period_end_at": period_end.isoformat() if period_end else None,
+                },
+            )
+
+    if not _is_supported_upload_content_type(file.content_type):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type: {file.content_type}. Allowed: mp4, m4a, mp3, wav, webm",
+        )
+
+    Path("/tmp/meeting_recordings").mkdir(parents=True, exist_ok=True)
+
+    suffix = Path(file.filename or "meeting_capture.webm").suffix
+    fd, tmp_name = tempfile.mkstemp(
+        dir="/tmp/meeting_recordings",
+        suffix=suffix,
+    )
+    os.close(fd)
+
+    content = await file.read()
+    async with aiofiles.open(tmp_name, "wb") as f:
+        await f.write(content)
+
+    client_credentials = {}
+    if notion_access_token:
+        client_credentials["notion_access_token"] = notion_access_token
+    if notion_meetings_db_id:
+        client_credentials["notion_meetings_db_id"] = notion_meetings_db_id
+    if notion_tasks_db_id:
+        client_credentials["notion_tasks_db_id"] = notion_tasks_db_id
+
+    mid = await ingest_manual_upload(
+        file_path=tmp_name,
+        title=title,
+        meeting_id=meeting_id,
+        client_credentials=client_credentials,
+    )
+
+    if user is not None:
+        session = await get_session()
+        async with session:
+            db_user = await session.scalar(select(AppUser).where(AppUser.id == user.id))
+            if db_user:
+                _refresh_user_quota_window(db_user)
+                db_user.notes_used_in_period = int(db_user.notes_used_in_period or 0) + 1
+                await session.commit()
+
+    logger.info(
+        "api.extension_upload",
+        meeting_id=mid,
+        filename=file.filename,
+        bytes=len(content),
+        source_url=source_url,
+        user_email=user_email,
+        subscription_plan=user.subscription_plan if user else "unknown",
+        has_custom_notion_token=bool(notion_access_token),
+        has_custom_meetings_db=bool(notion_meetings_db_id),
+        has_custom_tasks_db=bool(notion_tasks_db_id),
+        token_preview=f"{notion_access_token[:7]}..." if notion_access_token else "none",
+    )
+    return {
+        "meeting_id": mid,
+        "status": "queued",
+        "message": "Extension recording uploaded. Processing started.",
     }
 
 

@@ -1,0 +1,244 @@
+.homeLayout {
+  display: flex;
+  height: 100vh;
+  width: 100%;
+}
+
+.centerPanel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--surface-border);
+  padding: 1.5rem;
+  overflow-y: auto;
+}
+
+.topBar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 2rem;
+}
+
+.searchContainer {
+  display: flex;
+  align-items: center;
+  background-color: var(--surface);
+  border: 1px solid var(--surface-border);
+  border-radius: 8px;
+  padding: 0.5rem 1rem;
+  width: 100%;
+  max-width: 400px;
+}
+
+.searchInput {
+  background: transparent;
+  border: none;
+  color: var(--foreground);
+  margin-left: 0.5rem;
+  flex: 1;
+  outline: none;
+}
+
+.searchShortcut {
+  font-size: 0.75rem;
+  color: var(--muted);
+  background-color: rgba(255, 255, 255, 0.1);
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+}
+
+.topActions {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.utilityBtn {
+  background-color: transparent;
+  border: 1px solid var(--surface-border);
+  color: var(--foreground);
+  border-radius: 20px;
+  padding: 0.4rem 1rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.importBtn {
+  background-color: var(--surface);
+}
+
+.recordBtn {
+  background-color: var(--primary);
+  color: white;
+  border: none;
+  border-radius: 20px;
+  padding: 0.4rem 1.25rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.notesHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 1.5rem;
+}
+
+.dateTitle {
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.filterDropdown {
+  font-size: 0.9rem;
+  color: #a1a1aa;
+  cursor: pointer;
+}
+
+.notesList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.noteCard {
+  background-color: transparent;
+  border: 1px solid var(--surface-border);
+  border-radius: 12px;
+  padding: 1rem;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.noteCard:hover {
+  background-color: var(--surface);
+}
+
+.noteAvatar {
+  width: 40px;
+  height: 40px;
+  background-color: #000;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tempAvatar {
+  color: white;
+  font-weight: bold;
+}
+
+.noteContent {
+  display: flex;
+  flex-direction: column;
+}
+
+.noteTitle {
+  font-size: 1rem;
+  font-weight: 500;
+  margin-bottom: 0.2rem;
+}
+
+.noteMeta {
+  font-size: 0.8rem;
+  color: #a1a1aa;
+}
+
+/* Right Panel */
+.rightPanel {
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--background);
+}
+
+.tabsHeader {
+  display: flex;
+  padding: 1.5rem 1rem 0;
+  border-bottom: 1px solid var(--surface-border);
+}
+
+.tab {
+  flex: 1;
+  text-align: center;
+  padding-bottom: 1rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #a1a1aa;
+  cursor: pointer;
+}
+
+.activeTab {
+  color: var(--foreground);
+  border-bottom: 2px solid var(--primary);
+}
+
+.rightContent {
+  padding: 1.5rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+}
+
+.sectionTitle {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+.sectionDesc {
+  font-size: 0.8rem;
+  color: #a1a1aa;
+  margin-bottom: 1rem;
+}
+
+.urlInputContainer {
+  display: flex;
+  align-items: center;
+  background-color: transparent;
+  border: 1px solid var(--surface-border);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+}
+
+.urlInput {
+  background: transparent;
+  border: none;
+  color: var(--foreground);
+  margin-left: 0.5rem;
+  width: 100%;
+  outline: none;
+  font-size: 0.85rem;
+}
+
+.calendarButtons {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.calendarBtn {
+  flex: 1;
+  background-color: transparent;
+  border: 1px solid var(--primary);
+  color: var(--primary);
+  border-radius: 8px;
+  padding: 0.5rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+.calendarBtn:hover {
+  background-color: rgba(78, 93, 251, 0.1);
+}

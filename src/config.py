@@ -56,6 +56,23 @@ class Settings(BaseSettings):
     notion_tasks_db_id: str = Field(..., alias="NOTION_TASKS_DB_ID")
     notion_rate_limit_per_second: int = Field(3, alias="NOTION_RATE_LIMIT_PER_SECOND")
 
+    # Chrome extension upload auth (optional)
+    extension_shared_secret: str = Field("", alias="EXTENSION_SHARED_SECRET")
+
+    # Auth (manual + Google OAuth)
+    auth_jwt_expire_minutes: int = Field(10080, alias="AUTH_JWT_EXPIRE_MINUTES")
+    google_oauth_client_id: str = Field("", alias="GOOGLE_OAUTH_CLIENT_ID")
+    google_oauth_client_secret: str = Field("", alias="GOOGLE_OAUTH_CLIENT_SECRET")
+    google_oauth_callback_url: str = Field("http://localhost:8000/api/auth/google/callback", alias="GOOGLE_OAUTH_CALLBACK_URL")
+
+    # Razorpay billing
+    razorpay_key_id: str = Field("", alias="RAZORPAY_KEY_ID")
+    razorpay_key_secret: str = Field("", alias="RAZORPAY_KEY_SECRET")
+    razorpay_webhook_secret: str = Field("", alias="RAZORPAY_WEBHOOK_SECRET")
+    razorpay_weekly_plan_id: str = Field("", alias="RAZORPAY_WEEKLY_PLAN_ID")
+    razorpay_monthly_plan_id: str = Field("", alias="RAZORPAY_MONTHLY_PLAN_ID")
+    razorpay_yearly_plan_id: str = Field("", alias="RAZORPAY_YEARLY_PLAN_ID")
+
     #Redis
     redis_url: str = Field("redis://localhost:6379", alias="REDIS_URL")
     redis_stream_meeting_events: str = Field("meeting:events", alias="REDIS_STREAM_MEETING_EVENTS")
