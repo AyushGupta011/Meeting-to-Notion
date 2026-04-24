@@ -13,7 +13,6 @@ langchain-community
 openai
 deepgram-sdk
 assemblyai
-openai-whisper
 
 # Notion
 notion-client

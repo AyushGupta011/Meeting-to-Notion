@@ -137,15 +137,14 @@ class DeepgramLiveTranscriber:
             )
 
 
-#BATCH path — Whisper (local) or AssemblyAI
+#BATCH path — AssemblyAI or OpenAI Whisper API
 class BatchTranscriber:
     """
     Transcribes a complete audio file after the meeting ends.
         Strategy:
             1. If Zoom provided their own transcript → parse it (fastest)
             2. Else if AssemblyAI key available → use it (best diarization)
-            3. Else if local Whisper enabled → run it
-            4. Else → OpenAI Whisper API
+            3. Else → OpenAI Whisper API
     """
 
     def __init__(self) -> None:
@@ -177,18 +176,11 @@ class BatchTranscriber:
             except Exception as e:
                 logger.warning("batch.assemblyai_failed", error=_error_text(e))
 
-        # Priority 3: Local Whisper
-        if settings.use_local_whisper:
-            try:
-                return await self._transcribe_whisper_local(audio_path)
-            except Exception as e:
-                logger.warning("batch.whisper_local_failed", error=_error_text(e))
-
-        # Priority 4: OpenAI Whisper API
+        # Priority 3: OpenAI Whisper API
         if not settings.openai_api_key:
             raise RuntimeError(
                 "No transcription backend available after AssemblyAI failure. "
-                "Set OPENAI_API_KEY or enable USE_LOCAL_WHISPER=true."
+                "Set OPENAI_API_KEY."
             )
         return await self._transcribe_openai_whisper(audio_path)
 
@@ -296,45 +288,6 @@ class BatchTranscriber:
         )
 
         logger.info("batch.assemblyai_done", chunks=len(chunks))
-        return chunks
-
-    async def _transcribe_whisper_local(self, audio_path: str) -> list[TranscriptChunk]:
-        """Local Whisper — free but CPU-heavy. Good for on-prem."""
-        try:
-            import whisper
-        except ImportError as e:
-            raise RuntimeError(
-                "USE_LOCAL_WHISPER=true requires the 'openai-whisper' package. "
-                "Install it manually in your runtime environment."
-            ) from e
-
-        loop = asyncio.get_event_loop()
-        model = await loop.run_in_executor(
-            None,
-            whisper.load_model,
-            settings.whisper_model,
-        )
-        result = await loop.run_in_executor(
-            None,
-            lambda: model.transcribe(audio_path, word_timestamps=True, verbose=False),
-        )
-
-        chunks = []
-        for seg in result.get("segments", []):
-            chunks.append(TranscriptChunk(
-                speaker=None,   # Whisper doesn't diarize natively
-                text=seg["text"].strip(),
-                start_time=seg["start"],
-                end_time=seg["end"],
-                confidence=1.0,
-                is_final=True,
-            ))
-
-        self.last_detected_language = result.get("language") or _infer_language_from_text(
-            " ".join(seg.get("text", "") for seg in result.get("segments", [])[:50])
-        )
-
-        logger.info("batch.whisper_done", chunks=len(chunks), model=settings.whisper_model)
         return chunks
 
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=2, max=30))

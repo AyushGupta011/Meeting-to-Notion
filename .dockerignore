@@ -1,0 +1,35 @@
+.git
+.gitignore
+.pytest_cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Local environments and secrets
+.env
+.env.*
+venv/
+.venv/
+credentials/
+
+# Local/runtime artifacts
+.data/
+/tmp/
+*.log
+
+# Dev/test/docs assets not needed in backend image
+tests/
+scratch/
+CHROME_EXTENSION.md
+README.md
+
+# Frontend and extension are deployed separately
+frontend/
+chrome-extension/
+
+# Editor/system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
