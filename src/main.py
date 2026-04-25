@@ -54,6 +54,12 @@ settings = get_settings()
 
 # Background tasks handle
 _background_tasks: list[asyncio.Task] = []
+_startup_status: dict[str, bool] = {
+    "redis": False,
+    "database": False,
+    "consumer": False,
+    "drive_poller": False,
+}
 _jwt_algorithm = "HS256"
 _google_oauth_state_ttl_seconds = 600
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
@@ -338,21 +344,37 @@ async def lifespan(app: FastAPI):
     #Startup
     logger.info("app.starting", env=settings.app_env)
 
-    # Connect Redis
-    redis = await get_redis()
+    # Connect Redis (non-fatal for API readiness)
+    try:
+        await get_redis()
+        _startup_status["redis"] = True
+    except Exception as exc:
+        _startup_status["redis"] = False
+        logger.error("startup.redis_unavailable", error=str(exc), exc_info=True)
 
-    # Ensure relational tables are ready.
-    await init_db()
+    # Ensure relational tables are ready (non-fatal for API readiness)
+    try:
+        await init_db()
+        _startup_status["database"] = True
+    except Exception as exc:
+        _startup_status["database"] = False
+        logger.error("startup.database_unavailable", error=str(exc), exc_info=True)
 
-    # Start event consumer worker
-    consumer_task = asyncio.create_task(start_event_consumer())
-    _background_tasks.append(consumer_task)
-    logger.info("worker.consumer.started")
+    # Start event consumer worker only when Redis is ready
+    if _startup_status["redis"]:
+        consumer_task = asyncio.create_task(start_event_consumer())
+        _background_tasks.append(consumer_task)
+        _startup_status["consumer"] = True
+        logger.info("worker.consumer.started")
+    else:
+        _startup_status["consumer"] = False
+        logger.warning("worker.consumer.skipped", reason="redis unavailable")
 
     # Start Google Meet Drive poller
     poller = GoogleMeetDrivePoller()
     poller_task = asyncio.create_task(poller.start())
     _background_tasks.append(poller_task)
+    _startup_status["drive_poller"] = True
     logger.info("worker.drive_poller.started")
 
     logger.info("app.ready", host=settings.app_host, port=settings.app_port)
@@ -367,8 +389,12 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
 
-    if redis._client:
-        await redis.disconnect()
+    try:
+        redis_manager = await get_redis()
+        if redis_manager._client:
+            await redis_manager.disconnect()
+    except Exception:
+        pass
     logger.info("app.shutdown_complete")
 
 
@@ -396,18 +422,22 @@ app.include_router(zoom_router)
 
 @app.get("/health", tags=["ops"])
 async def health_check():
-    redis = await get_redis()
     try:
+        redis = await get_redis()
         await redis.client.ping()
         redis_ok = True
     except Exception:
         redis_ok = False
 
+    db_ok = _startup_status.get("database", False)
+
     return {
-        "status": "ok" if redis_ok else "degraded",
+        "status": "ok" if (redis_ok and db_ok) else "degraded",
         "redis": "connected" if redis_ok else "disconnected",
+        "database": "connected" if db_ok else "disconnected",
         "env": settings.app_env,
         "workers": len(_background_tasks),
+        "startup": _startup_status,
     }
 
 
