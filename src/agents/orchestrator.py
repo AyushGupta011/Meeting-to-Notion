@@ -196,6 +196,25 @@ async def notion_write_node(state: MeetingState) -> dict:
     if not tasks_db_id:
         tasks_db_id = settings.notion_tasks_db_id
 
+    # Normalize after fallback and fail fast with an actionable message.
+    notion_access_token = str(notion_access_token or "").strip()
+    meetings_db_id = str(meetings_db_id or "").strip()
+    tasks_db_id = str(tasks_db_id or "").strip()
+    if not notion_access_token:
+        return {
+            "errors": (state.get("errors") or []) + [
+                "Notion token missing. Set NOTION_API_KEY or provide X-Notion-Access-Token."
+            ],
+            "status": MeetingStatus.FAILED,
+        }
+    if not meetings_db_id:
+        return {
+            "errors": (state.get("errors") or []) + [
+                "Notion meetings DB missing. Set NOTION_MEETINGS_DB_ID or provide X-Notion-Meetings-Db-Id."
+            ],
+            "status": MeetingStatus.FAILED,
+        }
+
     try:
         page_id, task_ids = await notion_writer.write_meeting(
             formatted_output=formatted,

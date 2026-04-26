@@ -158,6 +158,16 @@ def _normalize_email(email: str) -> str:
     return str(email or "").strip().lower()
 
 
+def _clean_optional_header(value: Optional[str]) -> Optional[str]:
+    """Normalize optional headers so empty/null-like values are treated as absent."""
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    if cleaned == "" or cleaned.lower() in {"null", "undefined", "none"}:
+        return None
+    return cleaned
+
+
 def _utc_now() -> datetime:
     return datetime.utcnow()
 
@@ -393,12 +403,21 @@ async def lifespan(app: FastAPI):
         _startup_status["consumer"] = False
         logger.warning("worker.consumer.skipped", reason="redis unavailable")
 
-    # Start Google Meet Drive poller
-    poller = GoogleMeetDrivePoller()
-    poller_task = asyncio.create_task(poller.start())
-    _background_tasks.append(poller_task)
-    _startup_status["drive_poller"] = True
-    logger.info("worker.drive_poller.started")
+    # Start Google Meet Drive poller only when service account file is available.
+    service_account_path = Path(str(settings.google_service_account_json or "")).expanduser()
+    if service_account_path.exists():
+        poller = GoogleMeetDrivePoller()
+        poller_task = asyncio.create_task(poller.start())
+        _background_tasks.append(poller_task)
+        _startup_status["drive_poller"] = True
+        logger.info("worker.drive_poller.started", path=str(service_account_path))
+    else:
+        _startup_status["drive_poller"] = False
+        logger.warning(
+            "worker.drive_poller.skipped",
+            reason="service account file missing",
+            path=str(service_account_path),
+        )
 
     logger.info("app.ready", host=settings.app_host, port=settings.app_port)
     yield
@@ -1062,6 +1081,10 @@ async def upload_recording_from_extension(
     content = await file.read()
     async with aiofiles.open(tmp_name, "wb") as f:
         await f.write(content)
+
+    notion_access_token = _clean_optional_header(notion_access_token)
+    notion_meetings_db_id = _clean_optional_header(notion_meetings_db_id)
+    notion_tasks_db_id = _clean_optional_header(notion_tasks_db_id)
 
     client_credentials = {}
     if notion_access_token:

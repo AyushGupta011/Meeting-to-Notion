@@ -34,6 +34,9 @@ async function getSettings() {
     authToken: "",
     includeMicAudio: true,
     preferredMicDeviceId: "",
+    notionApiKey: "",
+    notionMeetingsDbId: "",
+    notionTasksDbId: "",
   });
 
   const localValues = await chrome.storage.local.get({
@@ -50,9 +53,9 @@ async function getSettings() {
     authToken: String(syncValues.authToken || ""),
     includeMicAudio: Boolean(syncValues.includeMicAudio),
     preferredMicDeviceId: String(syncValues.preferredMicDeviceId || ""),
-    notionAccessToken: String(localValues.notionApiKey || localValues.notionAuthToken || ""),
-    notionMeetingsDbId: String(localValues.notionMeetingsDbId || ""),
-    notionTasksDbId: String(localValues.notionTasksDbId || ""),
+    notionAccessToken: String(localValues.notionApiKey || syncValues.notionApiKey || localValues.notionAuthToken || ""),
+    notionMeetingsDbId: String(localValues.notionMeetingsDbId || syncValues.notionMeetingsDbId || ""),
+    notionTasksDbId: String(localValues.notionTasksDbId || syncValues.notionTasksDbId || ""),
   };
 }
 

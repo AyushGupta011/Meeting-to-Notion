@@ -27,6 +27,9 @@ const managedSettingsEl = document.getElementById("managed-settings");
 const managedApiEl = document.getElementById("managed-api");
 const saveButton = document.getElementById("save");
 const statusEl = document.getElementById("status");
+const notionApiKeyInput = document.getElementById("notion-api-key");
+const notionMeetingsDbInput = document.getElementById("notion-meetings-db");
+const notionTasksDbInput = document.getElementById("notion-tasks-db");
 
 const DEFAULT_PLAN_DISPLAY = {
   free: { price_label: "₹0", notes_label: "3 notes/week" },
@@ -349,6 +352,22 @@ function updateIntegrationButtons(localValues = {}) {
   }
 }
 
+function getNotionInputValues() {
+  return {
+    notionApiKey: notionApiKeyInput ? notionApiKeyInput.value.trim() : "",
+    notionMeetingsDbId: notionMeetingsDbInput ? notionMeetingsDbInput.value.trim() : "",
+    notionTasksDbId: notionTasksDbInput ? notionTasksDbInput.value.trim() : "",
+  };
+}
+
+async function saveNotionSettingsOnly() {
+  const notionValues = getNotionInputValues();
+  // Keep local as primary, with sync as a fallback copy across extension contexts.
+  await chrome.storage.local.set(notionValues);
+  await chrome.storage.sync.set(notionValues);
+  updateIntegrationButtons(notionValues);
+}
+
 async function loadSettings() {
   const values = await chrome.storage.sync.get({
     apiBaseUrl: "http://localhost:8000",
@@ -368,14 +387,25 @@ async function loadSettings() {
     zoomAuthCode: "",
   });
 
-  const notionApiKeyInput = document.getElementById("notion-api-key");
-  const notionMeetingsDbInput = document.getElementById("notion-meetings-db");
-  const notionTasksDbInput = document.getElementById("notion-tasks-db");
+  const syncNotionValues = await chrome.storage.sync.get({
+    notionApiKey: "",
+    notionMeetingsDbId: "",
+    notionTasksDbId: "",
+  });
 
-  if (notionApiKeyInput) notionApiKeyInput.value = localValues.notionApiKey || "";
-  if (notionMeetingsDbInput) notionMeetingsDbInput.value = localValues.notionMeetingsDbId;
-  if (notionTasksDbInput) notionTasksDbInput.value = localValues.notionTasksDbId;
-  updateIntegrationButtons(localValues);
+  const mergedNotionValues = {
+    notionApiKey: String(localValues.notionApiKey || syncNotionValues.notionApiKey || ""),
+    notionMeetingsDbId: String(localValues.notionMeetingsDbId || syncNotionValues.notionMeetingsDbId || ""),
+    notionTasksDbId: String(localValues.notionTasksDbId || syncNotionValues.notionTasksDbId || ""),
+  };
+
+  if (notionApiKeyInput) notionApiKeyInput.value = mergedNotionValues.notionApiKey;
+  if (notionMeetingsDbInput) notionMeetingsDbInput.value = mergedNotionValues.notionMeetingsDbId;
+  if (notionTasksDbInput) notionTasksDbInput.value = mergedNotionValues.notionTasksDbId;
+  updateIntegrationButtons({
+    ...localValues,
+    ...mergedNotionValues,
+  });
 
   const apiBaseUrl = normalizeApiBase(values.apiBaseUrl);
   apiBaseInput.value = apiBaseUrl;
@@ -493,23 +523,12 @@ async function saveSettings() {
   const notificationsEnabled = notifyToggle.checked;
   const preferredMicDeviceId = micSourceSelect.value || "default";
 
-  const notionApiKeyInput = document.getElementById("notion-api-key");
-  const notionMeetingsDbInput = document.getElementById("notion-meetings-db");
-  const notionTasksDbInput = document.getElementById("notion-tasks-db");
-
   if (!apiBaseUrl) {
     statusEl.textContent = "API Base URL is required.";
     return;
   }
 
-  await chrome.storage.local.set({
-    notionApiKey: notionApiKeyInput ? notionApiKeyInput.value.trim() : "",
-    notionMeetingsDbId: notionMeetingsDbInput ? notionMeetingsDbInput.value.trim() : "",
-    notionTasksDbId: notionTasksDbInput ? notionTasksDbInput.value.trim() : "",
-  });
-  updateIntegrationButtons({
-    notionApiKey: notionApiKeyInput ? notionApiKeyInput.value.trim() : "",
-  });
+  await saveNotionSettingsOnly();
 
   await chrome.storage.sync.set({
     apiBaseUrl,
@@ -725,6 +744,17 @@ includeMicToggle.addEventListener("change", () => {
 
 micSourceSelect.addEventListener("change", () => {
   saveCapturePrefsOnly().catch(() => { });
+});
+
+[notionApiKeyInput, notionMeetingsDbInput, notionTasksDbInput].forEach((input) => {
+  if (!input) {
+    return;
+  }
+  const persist = () => {
+    saveNotionSettingsOnly().catch(() => { });
+  };
+  input.addEventListener("change", persist);
+  input.addEventListener("blur", persist);
 });
 
 captureAuthRedirectIfPresent()
