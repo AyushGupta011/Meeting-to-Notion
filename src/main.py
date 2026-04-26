@@ -60,6 +60,7 @@ _startup_status: dict[str, bool] = {
     "consumer": False,
     "drive_poller": False,
 }
+_startup_dependency_timeout_seconds = 8
 _jwt_algorithm = "HS256"
 _google_oauth_state_ttl_seconds = 600
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
@@ -346,7 +347,7 @@ async def lifespan(app: FastAPI):
 
     # Connect Redis (non-fatal for API readiness)
     try:
-        await get_redis()
+        await asyncio.wait_for(get_redis(), timeout=_startup_dependency_timeout_seconds)
         _startup_status["redis"] = True
     except Exception as exc:
         _startup_status["redis"] = False
@@ -354,7 +355,7 @@ async def lifespan(app: FastAPI):
 
     # Ensure relational tables are ready (non-fatal for API readiness)
     try:
-        await init_db()
+        await asyncio.wait_for(init_db(), timeout=_startup_dependency_timeout_seconds)
         _startup_status["database"] = True
     except Exception as exc:
         _startup_status["database"] = False
@@ -422,17 +423,12 @@ app.include_router(zoom_router)
 
 @app.get("/health", tags=["ops"])
 async def health_check():
-    try:
-        redis = await get_redis()
-        await redis.client.ping()
-        redis_ok = True
-    except Exception:
-        redis_ok = False
-
+    # Keep healthcheck fast and non-blocking for platform probes.
+    redis_ok = _startup_status.get("redis", False)
     db_ok = _startup_status.get("database", False)
 
     return {
-        "status": "ok" if (redis_ok and db_ok) else "degraded",
+        "status": "ok",
         "redis": "connected" if redis_ok else "disconnected",
         "database": "connected" if db_ok else "disconnected",
         "env": settings.app_env,

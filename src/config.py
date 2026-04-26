@@ -33,10 +33,10 @@ class Settings(BaseSettings):
     llm_max_concurrent_calls: int = Field(5, alias="LLM_MAX_CONCURRENT_CALLS")
 
     #Zoom
-    zoom_webhook_secret_token: str = Field(..., alias="ZOOM_WEBHOOK_SECRET_TOKEN")
-    zoom_account_id: str = Field(..., alias="ZOOM_ACCOUNT_ID")
-    zoom_client_id: str = Field(..., alias="ZOOM_CLIENT_ID")
-    zoom_client_secret: str = Field(..., alias="ZOOM_CLIENT_SECRET")
+    zoom_webhook_secret_token: str = Field("", alias="ZOOM_WEBHOOK_SECRET_TOKEN")
+    zoom_account_id: str = Field("", alias="ZOOM_ACCOUNT_ID")
+    zoom_client_id: str = Field("", alias="ZOOM_CLIENT_ID")
+    zoom_client_secret: str = Field("", alias="ZOOM_CLIENT_SECRET")
 
     #Google
     google_service_account_json: str = Field("./credentials/google_service_account.json", alias="GOOGLE_SERVICE_ACCOUNT_JSON")
@@ -49,9 +49,9 @@ class Settings(BaseSettings):
     assemblyai_api_key: str = Field("", alias="ASSEMBLYAI_API_KEY")
 
     #Notion
-    notion_api_key: str = Field(..., alias="NOTION_API_KEY")
-    notion_meetings_db_id: str = Field(..., alias="NOTION_MEETINGS_DB_ID")
-    notion_tasks_db_id: str = Field(..., alias="NOTION_TASKS_DB_ID")
+    notion_api_key: str = Field("", alias="NOTION_API_KEY")
+    notion_meetings_db_id: str = Field("", alias="NOTION_MEETINGS_DB_ID")
+    notion_tasks_db_id: str = Field("", alias="NOTION_TASKS_DB_ID")
     notion_rate_limit_per_second: int = Field(3, alias="NOTION_RATE_LIMIT_PER_SECOND")
 
     # Chrome extension upload auth (optional)
@@ -85,7 +85,7 @@ class Settings(BaseSettings):
     app_host: str = Field("0.0.0.0", alias="APP_HOST")
     app_port: int = Field(8000, alias="APP_PORT")
     log_level: str = Field("INFO", alias="LOG_LEVEL")
-    secret_key: str = Field(..., alias="SECRET_KEY")
+    secret_key: str = Field("change-me-in-production", alias="SECRET_KEY")
 
     @property
     def is_production(self) -> bool:
