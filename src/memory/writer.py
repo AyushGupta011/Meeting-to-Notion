@@ -15,7 +15,7 @@ from typing import Any, Optional
 import httpx
 from tenacity import (
     retry,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_exponential,
 )
@@ -31,6 +31,16 @@ NOTION_VERSION = "2022-06-28"
 
 # Priority → Notion select color
 PRIORITY_COLORS = {"high": "red", "medium": "yellow", "low": "blue"}
+
+
+def _is_retryable_notion_error(exc: BaseException) -> bool:
+    """Retry only transient Notion failures (timeouts, rate limits, server errors)."""
+    if isinstance(exc, httpx.TimeoutException):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code if exc.response is not None else None
+        return status == 429 or (status is not None and status >= 500)
+    return False
 
 
 class NotionRateLimiter:
@@ -365,7 +375,7 @@ class NotionWriterAgent:
     @retry(
         stop=stop_after_attempt(5),
         wait=wait_exponential(multiplier=2, min=2, max=60),
-        retry=retry_if_exception_type((httpx.HTTPStatusError, httpx.TimeoutException)),
+        retry=retry_if_exception(_is_retryable_notion_error),
     )
     async def _api_post(self, path: str, body: dict, token: str) -> dict:
         async with self._rate_limiter:
@@ -395,7 +405,7 @@ class NotionWriterAgent:
     @retry(
         stop=stop_after_attempt(5),
         wait=wait_exponential(multiplier=2, min=2, max=60),
-        retry=retry_if_exception_type((httpx.HTTPStatusError, httpx.TimeoutException)),
+        retry=retry_if_exception(_is_retryable_notion_error),
     )
     async def _api_patch(self, path: str, body: dict, token: str) -> dict:
         async with self._rate_limiter:
