@@ -1086,19 +1086,21 @@ async def upload_recording_from_extension(
     notion_meetings_db_id = _clean_optional_header(notion_meetings_db_id)
     notion_tasks_db_id = _clean_optional_header(notion_tasks_db_id)
 
-    # Only apply custom DB IDs when a custom token is provided.
-    # This prevents stale extension values from overriding server-side Notion config.
-    if not notion_access_token:
-        notion_meetings_db_id = None
-        notion_tasks_db_id = None
+    # Extension-only Notion mode: the server no longer falls back to .env values.
+    # Every user must provide their own Notion token and database IDs in the extension.
+    if not notion_access_token or not notion_meetings_db_id or not notion_tasks_db_id:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Notion credentials must be configured in the extension: "
+                "set Notion API token, meetings DB ID, and tasks DB ID."
+            ),
+        )
 
     client_credentials = {}
-    if notion_access_token:
-        client_credentials["notion_access_token"] = notion_access_token
-    if notion_meetings_db_id:
-        client_credentials["notion_meetings_db_id"] = notion_meetings_db_id
-    if notion_tasks_db_id:
-        client_credentials["notion_tasks_db_id"] = notion_tasks_db_id
+    client_credentials["notion_access_token"] = notion_access_token
+    client_credentials["notion_meetings_db_id"] = notion_meetings_db_id
+    client_credentials["notion_tasks_db_id"] = notion_tasks_db_id
 
     mid = await ingest_manual_upload(
         file_path=tmp_name,

@@ -188,29 +188,29 @@ async def notion_write_node(state: MeetingState) -> dict:
         token_preview=f"{notion_access_token[:7]}..." if notion_access_token else "none"
     )
 
-    # Fallback only if extension didn't provide them
-    if not notion_access_token:
-        notion_access_token = settings.notion_api_key
-    if not meetings_db_id:
-        meetings_db_id = settings.notion_meetings_db_id
-    if not tasks_db_id:
-        tasks_db_id = settings.notion_tasks_db_id
-
-    # Normalize after fallback and fail fast with an actionable message.
+    # Extension-only mode: require the caller to provide Notion credentials.
+    # No fallback to server env values is allowed.
     notion_access_token = str(notion_access_token or "").strip()
     meetings_db_id = str(meetings_db_id or "").strip()
     tasks_db_id = str(tasks_db_id or "").strip()
     if not notion_access_token:
         return {
             "errors": (state.get("errors") or []) + [
-                "Notion token missing. Set NOTION_API_KEY or provide X-Notion-Access-Token."
+                "Notion token missing. Set it in the extension Notion API token field."
             ],
             "status": MeetingStatus.FAILED,
         }
     if not meetings_db_id:
         return {
             "errors": (state.get("errors") or []) + [
-                "Notion meetings DB missing. Set NOTION_MEETINGS_DB_ID or provide X-Notion-Meetings-Db-Id."
+                "Notion meetings DB missing. Set it in the extension Notion meetings DB field."
+            ],
+            "status": MeetingStatus.FAILED,
+        }
+    if not tasks_db_id:
+        return {
+            "errors": (state.get("errors") or []) + [
+                "Notion tasks DB missing. Set it in the extension Notion tasks DB field."
             ],
             "status": MeetingStatus.FAILED,
         }
