@@ -10,11 +10,12 @@ import ssl
 
 from sqlalchemy import (
     Boolean, Column, DateTime, Float, Integer,
-    String, Text, JSON, ForeignKey, Enum as SAEnum, text
+    String, Text, JSON, ForeignKey, Enum as SAEnum, text, event
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, relationship
+from sqlalchemy.pool import NullPool
 
 from src.config import get_settings
 
@@ -170,14 +171,15 @@ def get_engine():
         # Configure SSL for asyncpg (required for Railway Postgres)
         connect_args = {
             "ssl": ssl.create_default_context(),
-            "command_timeout": 60,
+            "server_settings": {"application_name": "meeting-agent"},
         }
         
+        # Use NullPool to avoid connection pooling issues with channel_binding parameter
+        # This creates a new connection for each request, which is acceptable for Railway's scaling
         _engine = create_async_engine(
             normalized_database_url,
             echo=not settings.is_production,
-            pool_size=10,
-            max_overflow=20,
+            poolclass=NullPool,
             connect_args=connect_args,
         )
     return _engine
