@@ -20,6 +20,26 @@ from src.config import get_settings
 settings = get_settings()
 
 
+def _normalize_database_url(database_url: str) -> str:
+    """
+    Ensure SQLAlchemy async engine always uses asyncpg for PostgreSQL.
+
+    Railway and other providers often expose DATABASE_URL as postgres:// or
+    postgresql://, which defaults to psycopg2 if no driver is specified.
+    """
+    normalized = str(database_url or "").strip()
+    if not normalized:
+        return normalized
+
+    if normalized.startswith("postgres://"):
+        return normalized.replace("postgres://", "postgresql+asyncpg://", 1)
+
+    if normalized.startswith("postgresql://") and "+" not in normalized.split("://", 1)[0]:
+        return normalized.replace("postgresql://", "postgresql+asyncpg://", 1)
+
+    return normalized
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -120,8 +140,9 @@ _engine = None
 def get_engine():
     global _engine
     if _engine is None:
+        normalized_database_url = _normalize_database_url(settings.database_url)
         _engine = create_async_engine(
-            settings.database_url,
+            normalized_database_url,
             echo=not settings.is_production,
             pool_size=10,
             max_overflow=20,

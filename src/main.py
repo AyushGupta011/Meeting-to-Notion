@@ -66,6 +66,11 @@ _google_oauth_state_ttl_seconds = 600
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 
 
+def _is_env_var_set(name: str) -> bool:
+    value = os.getenv(name)
+    return value is not None and str(value).strip() != ""
+
+
 class AuthRequest(BaseModel):   
     email: str
     password: str
@@ -346,20 +351,37 @@ async def lifespan(app: FastAPI):
     logger.info("app.starting", env=settings.app_env)
 
     # Connect Redis (non-fatal for API readiness)
-    try:
-        await asyncio.wait_for(get_redis(), timeout=_startup_dependency_timeout_seconds)
-        _startup_status["redis"] = True
-    except Exception as exc:
+    redis_url = str(settings.redis_url or "").strip()
+    should_connect_redis = _is_env_var_set("REDIS_URL") or redis_url not in {
+        "redis://localhost:6379",
+        "redis://127.0.0.1:6379",
+    }
+    if should_connect_redis:
+        try:
+            await asyncio.wait_for(get_redis(), timeout=_startup_dependency_timeout_seconds)
+            _startup_status["redis"] = True
+        except Exception as exc:
+            _startup_status["redis"] = False
+            logger.warning("startup.redis_unavailable", error=str(exc), redis_url=redis_url)
+    else:
         _startup_status["redis"] = False
-        logger.error("startup.redis_unavailable", error=str(exc), exc_info=True)
+        logger.warning("startup.redis_skipped", reason="REDIS_URL not configured")
 
     # Ensure relational tables are ready (non-fatal for API readiness)
-    try:
-        await asyncio.wait_for(init_db(), timeout=_startup_dependency_timeout_seconds)
-        _startup_status["database"] = True
-    except Exception as exc:
+    database_url = str(settings.database_url or "").strip()
+    should_connect_database = _is_env_var_set("DATABASE_URL") or (
+        "localhost" not in database_url and "127.0.0.1" not in database_url
+    )
+    if should_connect_database:
+        try:
+            await asyncio.wait_for(init_db(), timeout=_startup_dependency_timeout_seconds)
+            _startup_status["database"] = True
+        except Exception as exc:
+            _startup_status["database"] = False
+            logger.warning("startup.database_unavailable", error=str(exc))
+    else:
         _startup_status["database"] = False
-        logger.error("startup.database_unavailable", error=str(exc), exc_info=True)
+        logger.warning("startup.database_skipped", reason="DATABASE_URL not configured")
 
     # Start event consumer worker only when Redis is ready
     if _startup_status["redis"]:
