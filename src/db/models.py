@@ -170,6 +170,7 @@ def get_engine():
         # Configure SSL for asyncpg (required for Railway Postgres)
         connect_args = {
             "ssl": ssl.create_default_context(),
+            "command_timeout": 60,
         }
         
         _engine = create_async_engine(

@@ -21,8 +21,8 @@ notion-client
 redis[hiredis]
 
 # Database
-sqlalchemy[asyncio]
-asyncpg
+sqlalchemy[asyncio]>=2.0.0
+asyncpg>=0.29.0
 alembic
 
 #Google APIs
