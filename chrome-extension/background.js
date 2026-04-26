@@ -53,7 +53,7 @@ async function getSettings() {
     authToken: String(syncValues.authToken || ""),
     includeMicAudio: Boolean(syncValues.includeMicAudio),
     preferredMicDeviceId: String(syncValues.preferredMicDeviceId || ""),
-    notionAccessToken: String(localValues.notionApiKey || syncValues.notionApiKey || localValues.notionAuthToken || ""),
+    notionAccessToken: String(localValues.notionApiKey || syncValues.notionApiKey || ""),
     notionMeetingsDbId: String(localValues.notionMeetingsDbId || syncValues.notionMeetingsDbId || ""),
     notionTasksDbId: String(localValues.notionTasksDbId || syncValues.notionTasksDbId || ""),
   };

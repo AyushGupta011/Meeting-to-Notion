@@ -1086,6 +1086,12 @@ async def upload_recording_from_extension(
     notion_meetings_db_id = _clean_optional_header(notion_meetings_db_id)
     notion_tasks_db_id = _clean_optional_header(notion_tasks_db_id)
 
+    # Only apply custom DB IDs when a custom token is provided.
+    # This prevents stale extension values from overriding server-side Notion config.
+    if not notion_access_token:
+        notion_meetings_db_id = None
+        notion_tasks_db_id = None
+
     client_credentials = {}
     if notion_access_token:
         client_credentials["notion_access_token"] = notion_access_token
