@@ -10,6 +10,7 @@ let activeMeetingId = "";
 let activeMimeType = "audio/webm";
 let pendingStopPromise = null;
 let resolvePendingStop = null;
+const RECORDING_TIMESLICE_MS = 250;
 
 function cleanupStream() {
   if (activeAudioContext) {
@@ -285,6 +286,14 @@ async function startOffscreenRecording(payload) {
   activeRecorder.onstop = async () => {
     try {
       await safeSendEvent({ event: "uploading" });
+      if (chunks.length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+
+      if (chunks.length === 0) {
+        throw new Error("Recording captured no audio. Check tab audio permissions and try again.");
+      }
+
       const blob = new Blob(chunks, { type: activeMimeType || "audio/webm" });
       const upload = await uploadBlob({
         blob,
@@ -323,7 +332,7 @@ async function startOffscreenRecording(payload) {
   };
 
   try {
-    activeRecorder.start(1000);
+    activeRecorder.start(RECORDING_TIMESLICE_MS);
   } catch (error) {
     cleanupStream();
     activeRecorder = null;
