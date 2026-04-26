@@ -10,7 +10,7 @@ import ssl
 
 from sqlalchemy import (
     Boolean, Column, DateTime, Float, Integer,
-    String, Text, JSON, ForeignKey, Enum as SAEnum, text, event
+    String, Text, JSON, ForeignKey, Enum as SAEnum, text
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -46,10 +46,18 @@ def _normalize_database_url(database_url: str) -> str:
     elif scheme == "postgresql" and "+asyncpg" not in scheme:
         scheme = "postgresql+asyncpg"
 
-    # Remove sslmode from query params (asyncpg handles this via connect_args)
+    # Remove libpq-only params that asyncpg does not accept as kwargs.
+    # Railway/Postgres providers may inject these in DATABASE_URL.
     if parsed.query:
         params = parse_qs(parsed.query)
-        params.pop("sslmode", None)
+        for key in [
+            "sslmode",
+            "channel_binding",
+            "target_session_attrs",
+            "gssencmode",
+            "krbsrvname",
+        ]:
+            params.pop(key, None)
         query = urlencode(params, doseq=True) if params else ""
     else:
         query = ""
