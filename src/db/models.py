@@ -6,6 +6,7 @@ Keeps audit trail even if Redis events are lost.
 from datetime import datetime
 from typing import Optional
 import uuid
+import ssl
 
 from sqlalchemy import (
     Boolean, Column, DateTime, Float, Integer,
@@ -26,18 +27,42 @@ def _normalize_database_url(database_url: str) -> str:
 
     Railway and other providers often expose DATABASE_URL as postgres:// or
     postgresql://, which defaults to psycopg2 if no driver is specified.
+    Also strips sslmode from URL since asyncpg handles SSL via connect_args.
     """
+    from urllib.parse import urlparse, urlunparse, parse_qs, urlencode
+
     normalized = str(database_url or "").strip()
     if not normalized:
         return normalized
 
-    if normalized.startswith("postgres://"):
-        return normalized.replace("postgres://", "postgresql+asyncpg://", 1)
+    # Parse URL
+    parsed = urlparse(normalized)
 
-    if normalized.startswith("postgresql://") and "+" not in normalized.split("://", 1)[0]:
-        return normalized.replace("postgresql://", "postgresql+asyncpg://", 1)
+    # Ensure asyncpg driver
+    scheme = parsed.scheme
+    if scheme == "postgres":
+        scheme = "postgresql+asyncpg"
+    elif scheme == "postgresql" and "+asyncpg" not in scheme:
+        scheme = "postgresql+asyncpg"
 
-    return normalized
+    # Remove sslmode from query params (asyncpg handles this via connect_args)
+    if parsed.query:
+        params = parse_qs(parsed.query)
+        params.pop("sslmode", None)
+        query = urlencode(params, doseq=True) if params else ""
+    else:
+        query = ""
+
+    # Rebuild URL
+    result = urlunparse((
+        scheme,
+        parsed.netloc,
+        parsed.path,
+        parsed.params,
+        query,
+        parsed.fragment
+    ))
+    return result
 
 
 class Base(DeclarativeBase):
@@ -141,11 +166,18 @@ def get_engine():
     global _engine
     if _engine is None:
         normalized_database_url = _normalize_database_url(settings.database_url)
+        
+        # Configure SSL for asyncpg (required for Railway Postgres)
+        connect_args = {
+            "ssl": ssl.create_default_context(),
+        }
+        
         _engine = create_async_engine(
             normalized_database_url,
             echo=not settings.is_production,
             pool_size=10,
             max_overflow=20,
+            connect_args=connect_args,
         )
     return _engine
 
