@@ -383,7 +383,18 @@ def _activate_paid_plan(
 
 async def _run_database_migrations():
     """Run any pending schema migrations."""
-    engine = get_engine()
+    import asyncpg
+    from src.config import get_settings
+    
+    settings = get_settings()
+    db_url = str(settings.database_url or "").strip()
+    
+    if not db_url:
+        logger.warning("schema.migration_skipped", reason="DATABASE_URL not configured")
+        return
+    
+    # Parse connection string - convert asyncpg:// to postgres://
+    connection_str = db_url.replace("postgresql+asyncpg://", "postgresql://")
     
     # Define migrations as (column_name, column_definition)
     migrations = [
@@ -393,21 +404,25 @@ async def _run_database_migrations():
         ("notion_token_updated_at", "TIMESTAMP"),
     ]
     
-    for column_name, column_def in migrations:
+    try:
+        # Create a direct asyncpg connection (bypasses the ORM engine and its statement cache)
+        conn = await asyncpg.connect(connection_str)
         try:
-            async with engine.connect() as conn:
-                # Use raw execute which commits immediately for DDL
-                await conn.exec_driver_sql(
-                    f"ALTER TABLE app_users ADD COLUMN {column_name} {column_def}"
-                )
-            logger.info("schema.migration_success", column=column_name)
-        except Exception as exc:
-            error_str = str(exc)
-            # If column already exists, that's fine
-            if "already exists" in error_str or "duplicate" in error_str:
-                logger.debug("schema.migration_column_exists", column=column_name)
-            else:
-                logger.error("schema.migration_failed", column=column_name, error=error_str)
+            for column_name, column_def in migrations:
+                try:
+                    await conn.execute(
+                        f"ALTER TABLE app_users ADD COLUMN {column_name} {column_def}"
+                    )
+                    logger.info("schema.migration_success", column=column_name)
+                except asyncpg.exceptions.DuplicateColumnError:
+                    # Column already exists, which is fine
+                    logger.debug("schema.migration_column_exists", column=column_name)
+                except Exception as col_err:
+                    logger.error("schema.migration_failed", column=column_name, error=str(col_err))
+        finally:
+            await conn.close()
+    except Exception as exc:
+        logger.error("schema.migration_connection_failed", error=str(exc))
 
 
 @asynccontextmanager
