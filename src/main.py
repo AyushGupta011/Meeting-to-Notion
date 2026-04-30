@@ -815,12 +815,20 @@ async def auth_notion_callback(code: str, state: str):
         "redirect_uri": settings.notion_oauth_callback_url,
     }
 
+    import base64
+    auth_str = f"{settings.notion_oauth_client_id}:{settings.notion_oauth_client_secret}"
+    b64_auth = base64.b64encode(auth_str.encode()).decode("ascii")
+
     async with httpx.AsyncClient(timeout=20.0) as client:
         token_response = await client.post(
             "https://api.notion.com/v1/oauth/token",
             json=token_payload,
-            auth=(settings.notion_oauth_client_id, settings.notion_oauth_client_secret),
-            headers={"Accept": "application/json"},
+            headers={
+                "Authorization": f"Basic {b64_auth}",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "Notion-Version": "2022-06-28",
+            },
         )
         if token_response.status_code >= 400:
             raise HTTPException(status_code=401, detail="Notion token exchange failed")
