@@ -175,10 +175,27 @@ async def notion_write_node(state: MeetingState) -> dict:
     # Extract client specific notion credentials if passed down in state
     client_credentials = state.get("client_credentials", {})
     
-    # Prioritize client-provided credentials from the extension over .env settings
+    # Prioritize client-provided credentials from the extension over stored values
     notion_access_token = client_credentials.get("notion_access_token")
     meetings_db_id = client_credentials.get("notion_meetings_db_id")
     tasks_db_id = client_credentials.get("notion_tasks_db_id")
+
+    # If credentials not provided in request, try to fetch from database for this user
+    host_email = state.get("host_email")
+    if host_email and (not notion_access_token or not meetings_db_id or not tasks_db_id):
+        from sqlalchemy import select
+        from src.db.models import AppUser, get_session
+        
+        session = await get_session()
+        async with session:
+            user = await session.scalar(select(AppUser).where(AppUser.email == host_email))
+            if user:
+                if not notion_access_token:
+                    notion_access_token = user.notion_access_token
+                if not meetings_db_id:
+                    meetings_db_id = user.notion_meetings_db_id
+                if not tasks_db_id:
+                    tasks_db_id = user.notion_tasks_db_id
 
     logger.info(
         "node.notion.credentials_check",

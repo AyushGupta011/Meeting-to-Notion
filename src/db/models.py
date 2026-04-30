@@ -169,6 +169,8 @@ class AppUser(Base):
     notion_workspace_id = Column(String(100), nullable=True)
     notion_workspace_name = Column(String(255), nullable=True)
     notion_token_updated_at = Column(DateTime, nullable=True)
+    notion_meetings_db_id = Column(String(100), nullable=True)
+    notion_tasks_db_id = Column(String(100), nullable=True)
     
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

@@ -72,6 +72,47 @@ def _is_env_var_set(name: str) -> bool:
     return value is not None and str(value).strip() != ""
 
 
+async def _run_database_migrations():
+    """Run any pending schema migrations."""
+    import asyncpg
+    from src.db.models import get_engine
+    
+    db_url = str(settings.database_url or "").strip()
+    
+    if not db_url:
+        logger.warning("schema.migration_skipped", reason="DATABASE_URL not configured")
+        return
+    
+    # Parse connection string - convert postgresql+asyncpg:// to postgresql://
+    connection_str = db_url.replace("postgresql+asyncpg://", "postgresql://")
+    
+    # Define migrations as (column_name, column_definition)
+    migrations = [
+        ("notion_meetings_db_id", "VARCHAR(100)"),
+        ("notion_tasks_db_id", "VARCHAR(100)"),
+    ]
+    
+    try:
+        # Create a direct asyncpg connection (bypasses the ORM engine and its statement cache)
+        conn = await asyncpg.connect(connection_str)
+        try:
+            for column_name, column_def in migrations:
+                try:
+                    await conn.execute(
+                        f"ALTER TABLE app_users ADD COLUMN {column_name} {column_def}"
+                    )
+                    logger.info("schema.migration_success", column=column_name)
+                except asyncpg.exceptions.DuplicateColumnError:
+                    # Column already exists, which is fine
+                    logger.debug("schema.migration_column_exists", column=column_name)
+                except Exception as col_err:
+                    logger.error("schema.migration_failed", column=column_name, error=str(col_err))
+        finally:
+            await conn.close()
+    except Exception as exc:
+        logger.error("schema.migration_connection_failed", error=str(exc))
+
+
 class AuthRequest(BaseModel):   
     email: str
     password: str
@@ -122,6 +163,23 @@ class NotionCredentials(BaseModel):
     notion_workspace_name: Optional[str] = None
     notion_token_updated_at: Optional[datetime] = None
     is_connected: bool = False
+
+
+class NotionDatabase(BaseModel):
+    id: str
+    title: str
+    url: Optional[str] = None
+    icon: Optional[str] = None
+
+
+class NotionDatabaseList(BaseModel):
+    databases: list[NotionDatabase] = []
+    workspace_name: Optional[str] = None
+
+
+class NotionDatabaseSelection(BaseModel):
+    notion_meetings_db_id: str
+    notion_tasks_db_id: str
 
 
 _PLAN_NOTE_LIMITS: dict[str, Optional[int]] = {
@@ -381,50 +439,6 @@ def _activate_paid_plan(
         user.stripe_subscription_id = billing_subscription_id
 
 
-async def _run_database_migrations():
-    """Run any pending schema migrations."""
-    import asyncpg
-    from src.config import get_settings
-    
-    settings = get_settings()
-    db_url = str(settings.database_url or "").strip()
-    
-    if not db_url:
-        logger.warning("schema.migration_skipped", reason="DATABASE_URL not configured")
-        return
-    
-    # Parse connection string - convert asyncpg:// to postgres://
-    connection_str = db_url.replace("postgresql+asyncpg://", "postgresql://")
-    
-    # Define migrations as (column_name, column_definition)
-    migrations = [
-        ("notion_access_token", "VARCHAR(500)"),
-        ("notion_workspace_id", "VARCHAR(100)"),
-        ("notion_workspace_name", "VARCHAR(255)"),
-        ("notion_token_updated_at", "TIMESTAMP"),
-    ]
-    
-    try:
-        # Create a direct asyncpg connection (bypasses the ORM engine and its statement cache)
-        conn = await asyncpg.connect(connection_str)
-        try:
-            for column_name, column_def in migrations:
-                try:
-                    await conn.execute(
-                        f"ALTER TABLE app_users ADD COLUMN {column_name} {column_def}"
-                    )
-                    logger.info("schema.migration_success", column=column_name)
-                except asyncpg.exceptions.DuplicateColumnError:
-                    # Column already exists, which is fine
-                    logger.debug("schema.migration_column_exists", column=column_name)
-                except Exception as col_err:
-                    logger.error("schema.migration_failed", column=column_name, error=str(col_err))
-        finally:
-            await conn.close()
-    except Exception as exc:
-        logger.error("schema.migration_connection_failed", error=str(exc))
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup / shutdown lifecycle."""
@@ -456,7 +470,7 @@ async def lifespan(app: FastAPI):
     if should_connect_database:
         try:
             await asyncio.wait_for(init_db(), timeout=_startup_dependency_timeout_seconds)
-            # Run any pending migrations
+            # Run schema migrations
             await asyncio.wait_for(_run_database_migrations(), timeout=_startup_dependency_timeout_seconds)
             _startup_status["database"] = True
         except Exception as exc:
@@ -891,6 +905,133 @@ async def get_notion_credentials(authorization: Optional[str] = Header(default=N
             notion_token_updated_at=user.notion_token_updated_at,
             is_connected=bool(user.notion_access_token),
         )
+
+
+@app.get("/api/auth/notion/databases", response_model=NotionDatabaseList, tags=["auth"])
+async def list_notion_databases(authorization: Optional[str] = Header(default=None, alias="Authorization")):
+    """List all databases accessible to the user in their Notion workspace."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+
+    token = authorization.split(" ", 1)[1].strip()
+    claims = _decode_access_token(token)
+    email = _normalize_email(claims.get("email", ""))
+    if not email:
+        raise HTTPException(status_code=401, detail="Invalid auth token")
+
+    session = await get_session()
+    async with session:
+        user = await session.scalar(select(AppUser).where(AppUser.email == email))
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        
+        if not user.notion_access_token:
+            raise HTTPException(status_code=400, detail="User has not connected Notion")
+
+    # Fetch user's databases from Notion API
+    headers = {
+        "Authorization": f"Bearer {user.notion_access_token}",
+        "Notion-Version": "2022-06-28",
+    }
+    
+    databases = []
+    start_cursor = None
+    
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            while True:
+                params = {"filter": {"value": "database", "property": "object"}}
+                if start_cursor:
+                    params["start_cursor"] = start_cursor
+                
+                response = await client.post(
+                    "https://api.notion.com/v1/search",
+                    json=params,
+                    headers=headers,
+                )
+                
+                if response.status_code >= 400:
+                    logger.error(
+                        "notion.list_databases_failed",
+                        status_code=response.status_code,
+                        response_text=response.text,
+                    )
+                    raise HTTPException(
+                        status_code=response.status_code,
+                        detail="Failed to fetch Notion databases"
+                    )
+                
+                data = response.json()
+                
+                for result in data.get("results", []):
+                    db_id = result.get("id", "")
+                    title = result.get("title", [])
+                    if title and isinstance(title, list) and len(title) > 0:
+                        title_text = title[0].get("plain_text", "Untitled")
+                    else:
+                        title_text = "Untitled"
+                    
+                    databases.append(NotionDatabase(
+                        id=db_id,
+                        title=title_text,
+                        url=result.get("url", ""),
+                        icon=result.get("icon", {}).get("emoji", ""),
+                    ))
+                
+                # Check for pagination
+                if data.get("has_more"):
+                    start_cursor = data.get("next_cursor")
+                else:
+                    break
+        
+        return NotionDatabaseList(
+            databases=databases,
+            workspace_name=user.notion_workspace_name,
+        )
+    
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="Notion API timeout")
+    except Exception as exc:
+        logger.error("notion.list_databases_exception", error=str(exc))
+        raise HTTPException(status_code=500, detail="Failed to list Notion databases")
+
+
+@app.post("/api/auth/notion/set-databases", tags=["auth"])
+async def set_notion_databases(
+    selection: NotionDatabaseSelection,
+    authorization: Optional[str] = Header(default=None, alias="Authorization")
+):
+    """Save the user's selected Notion database IDs."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+
+    token = authorization.split(" ", 1)[1].strip()
+    claims = _decode_access_token(token)
+    email = _normalize_email(claims.get("email", ""))
+    if not email:
+        raise HTTPException(status_code=401, detail="Invalid auth token")
+
+    if not selection.notion_meetings_db_id or not selection.notion_tasks_db_id:
+        raise HTTPException(status_code=400, detail="Both database IDs are required")
+
+    session = await get_session()
+    async with session:
+        user = await session.scalar(select(AppUser).where(AppUser.email == email))
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        
+        user.notion_meetings_db_id = selection.notion_meetings_db_id
+        user.notion_tasks_db_id = selection.notion_tasks_db_id
+        await session.commit()
+        
+        logger.info(
+            "notion.databases_saved",
+            user_email=email,
+            meetings_db_id=selection.notion_meetings_db_id,
+            tasks_db_id=selection.notion_tasks_db_id,
+        )
+        
+        return {"status": "saved"}
 
 
 @app.get("/api/billing/plans", tags=["billing"])
