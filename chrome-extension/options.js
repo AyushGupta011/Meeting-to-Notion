@@ -718,13 +718,10 @@ connectNotionBtn?.addEventListener("click", async () => {
       return;
     }
 
-    connectNotionBtn.textContent = "Connecting...";
     const redirectTo = chrome.runtime.getURL("options.html");
-    const startUrl = `${apiBaseUrl}/api/auth/notion/start?redirect_to=${encodeURIComponent(redirectTo)}`;
+    const startUrl = `${apiBaseUrl}/api/auth/notion/start?redirect_to=${encodeURIComponent(redirectTo)}&token=${encodeURIComponent(authToken)}`;
     
-    // Note: The auth token will be passed as a Bearer token by the extension via webRequest API
-    // This is handled by making the API call through a fetch with Authorization header
-    // For now, we'll open the tab which will handle the OAuth flow
+    connectNotionBtn.textContent = "Connecting...";
     await chrome.tabs.create({ url: startUrl });
     statusEl.textContent = "Notion sign-in opened in a new tab. Complete auth to continue.";
   } catch (err) {

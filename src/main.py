@@ -754,19 +754,27 @@ async def auth_google_callback(code: str, state: str):
 
 
 @app.get("/api/auth/notion/start", tags=["auth"])
-async def auth_notion_start(redirect_to: str, authorization: Optional[str] = Header(default=None)):
+async def auth_notion_start(
+    redirect_to: str, 
+    authorization: Optional[str] = Header(default=None),
+    token: Optional[str] = Query(default=None)
+):
     if not settings.notion_oauth_client_id or not settings.notion_oauth_client_secret:
         raise HTTPException(status_code=500, detail="Notion OAuth is not configured on server")
 
     if not _is_allowed_extension_redirect(redirect_to):
         raise HTTPException(status_code=400, detail="Invalid redirect target")
 
+    # Use token query parameter if authorization header is missing
+    if not authorization and token:
+        authorization = token
+
     # Extract user email from auth token if provided
     user_email = None
     if authorization:
         try:
-            token = authorization.replace("Bearer ", "") if authorization.startswith("Bearer ") else authorization
-            payload = jwt.decode(token, settings.secret_key, algorithms=[_jwt_algorithm])
+            auth_token = authorization.replace("Bearer ", "") if authorization.startswith("Bearer ") else authorization
+            payload = jwt.decode(auth_token, settings.secret_key, algorithms=[_jwt_algorithm])
             user_email = payload.get("email")
         except (JWTError, AttributeError):
             pass  # Continue without user email if token is invalid
