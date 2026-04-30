@@ -383,40 +383,31 @@ def _activate_paid_plan(
 
 async def _run_database_migrations():
     """Run any pending schema migrations."""
-    from sqlalchemy import text
-    
     engine = get_engine()
-    try:
-        async with engine.begin() as conn:
-            # Add Notion OAuth columns if they don't exist
-            result = await conn.execute(
-                text("""
-                    SELECT column_name 
-                    FROM information_schema.columns 
-                    WHERE table_name='app_users' 
-                    AND column_name IN ('notion_access_token', 'notion_workspace_id', 'notion_workspace_name', 'notion_token_updated_at')
-                """)
-            )
-            existing_columns = {row[0] for row in await result.fetchall()}
-            
-            # Add missing columns
-            if "notion_access_token" not in existing_columns:
-                logger.info("schema.migration", action="add_column", column="notion_access_token")
-                await conn.execute(text("ALTER TABLE app_users ADD COLUMN notion_access_token VARCHAR(500)"))
-            
-            if "notion_workspace_id" not in existing_columns:
-                logger.info("schema.migration", action="add_column", column="notion_workspace_id")
-                await conn.execute(text("ALTER TABLE app_users ADD COLUMN notion_workspace_id VARCHAR(100)"))
-            
-            if "notion_workspace_name" not in existing_columns:
-                logger.info("schema.migration", action="add_column", column="notion_workspace_name")
-                await conn.execute(text("ALTER TABLE app_users ADD COLUMN notion_workspace_name VARCHAR(255)"))
-            
-            if "notion_token_updated_at" not in existing_columns:
-                logger.info("schema.migration", action="add_column", column="notion_token_updated_at")
-                await conn.execute(text("ALTER TABLE app_users ADD COLUMN notion_token_updated_at TIMESTAMP"))
-    except Exception as exc:
-        logger.warning("schema.migration_failed", error=str(exc))
+    
+    # Define migrations as (column_name, column_definition)
+    migrations = [
+        ("notion_access_token", "VARCHAR(500)"),
+        ("notion_workspace_id", "VARCHAR(100)"),
+        ("notion_workspace_name", "VARCHAR(255)"),
+        ("notion_token_updated_at", "TIMESTAMP"),
+    ]
+    
+    for column_name, column_def in migrations:
+        try:
+            async with engine.connect() as conn:
+                # Use raw execute which commits immediately for DDL
+                await conn.exec_driver_sql(
+                    f"ALTER TABLE app_users ADD COLUMN {column_name} {column_def}"
+                )
+            logger.info("schema.migration_success", column=column_name)
+        except Exception as exc:
+            error_str = str(exc)
+            # If column already exists, that's fine
+            if "already exists" in error_str or "duplicate" in error_str:
+                logger.debug("schema.migration_column_exists", column=column_name)
+            else:
+                logger.error("schema.migration_failed", column=column_name, error=error_str)
 
 
 @asynccontextmanager
