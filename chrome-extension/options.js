@@ -23,8 +23,6 @@ const connectZoomBtn = document.getElementById("connect-zoom-btn");
 const backBtn = document.getElementById("back-btn");
 const logoutBtn = document.getElementById("logout-btn");
 const editableSettingsEl = document.getElementById("editable-settings");
-const managedSettingsEl = document.getElementById("managed-settings");
-const managedApiEl = document.getElementById("managed-api");
 const saveButton = document.getElementById("save");
 const statusEl = document.getElementById("status");
 const notionApiKeyInput = document.getElementById("notion-api-key");
@@ -145,7 +143,7 @@ async function refreshAuthProfile() {
 
 function cleanAuthRedirectParams() {
   const current = new URL(window.location.href);
-  ["auth_token", "user_email", "user_name", "provider", "billing_session_id", "billing_status"].forEach((key) => {
+  ["auth_token", "user_email", "user_name", "provider", "billing_session_id", "billing_status", "notion_access_token", "notion_workspace_id", "notion_workspace_name"].forEach((key) => {
     current.searchParams.delete(key);
   });
   const next = `${current.pathname}${current.search ? `?${current.searchParams.toString()}` : ""}`;
@@ -234,6 +232,31 @@ async function captureAuthRedirectIfPresent() {
   statusEl.textContent = "Logged in with Google.";
 }
 
+async function captureNotionAuthRedirectIfPresent() {
+  const params = new URLSearchParams(window.location.search);
+  const notionAccessToken = params.get("notion_access_token");
+  if (!notionAccessToken) {
+    return;
+  }
+
+  const notionWorkspaceId = params.get("notion_workspace_id");
+  const notionWorkspaceName = params.get("notion_workspace_name");
+
+  await chrome.storage.local.set({
+    notionApiKey: notionAccessToken,
+    notionAuthToken: notionAccessToken,
+    notionAccessToken: notionAccessToken,
+    notionWorkspaceId: notionWorkspaceId || "",
+    notionWorkspaceName: notionWorkspaceName || "",
+  });
+
+  await saveNotionSettingsOnly();
+  cleanAuthRedirectParams();
+  connectNotionBtn.textContent = "Connected";
+  const workspace = notionWorkspaceName ? ` (${notionWorkspaceName})` : "";
+  statusEl.textContent = `Notion connected${workspace}. Enter your meetings and tasks database IDs, then save settings.`;
+}
+
 async function renderAuthState() {
   const values = await chrome.storage.sync.get({ authToken: "", authUser: null });
   const token = String(values.authToken || "").trim();
@@ -320,15 +343,10 @@ function applyMode(values) {
 
   if (productionMode) {
     editableSettingsEl.classList.add("hidden");
-    managedSettingsEl.classList.remove("hidden");
-    managedApiEl.textContent = apiBaseUrl || "configured";
-    statusEl.textContent = "Managed mode: sensitive settings hidden in production.";
     return;
   }
 
   editableSettingsEl.classList.remove("hidden");
-  managedSettingsEl.classList.add("hidden");
-  managedApiEl.textContent = "";
 }
 
 function updateIntegrationButtons(localValues = {}) {
@@ -364,8 +382,48 @@ async function saveNotionSettingsOnly() {
   const notionValues = getNotionInputValues();
   // Keep local as primary, with sync as a fallback copy across extension contexts.
   await chrome.storage.local.set(notionValues);
-  await chrome.storage.sync.set(notionValues);
+  await chrome.storage.sync.set({
+    notionMeetingsDbId: notionValues.notionMeetingsDbId,
+    notionTasksDbId: notionValues.notionTasksDbId,
+  });
   updateIntegrationButtons(notionValues);
+}
+
+async function loadSavedNotionCredentials() {
+  try {
+    const values = await chrome.storage.sync.get({ authToken: "", apiBaseUrl: "" });
+    const authToken = String(values.authToken || "").trim();
+    const apiBaseUrl = normalizeApiBase(values.apiBaseUrl || "");
+
+    if (!authToken || !apiBaseUrl) {
+      return; // User not logged in or no API configured
+    }
+
+    const response = await fetch(`${apiBaseUrl}/api/auth/notion/credentials`, {
+      headers: {
+        "Authorization": `Bearer ${authToken}`,
+      },
+    });
+
+    if (response.ok) {
+      const credentials = await response.json();
+      if (credentials.is_connected) {
+        // Save to local storage for extension use
+        await chrome.storage.local.set({
+          notionAccessToken: credentials.notion_access_token,
+          notionWorkspaceId: credentials.notion_workspace_id,
+          notionWorkspaceName: credentials.notion_workspace_name,
+        });
+
+        connectNotionBtn.textContent = "Connected";
+        const workspace = credentials.notion_workspace_name ? ` (${credentials.notion_workspace_name})` : "";
+        statusEl.textContent = `Notion connected${workspace}.`;
+      }
+    }
+  } catch (err) {
+    console.debug("Could not load saved Notion credentials:", err);
+    // Silently fail - not critical
+  }
 }
 
 async function loadSettings() {
@@ -628,33 +686,29 @@ const REDIRECT_URL = typeof chrome.identity !== 'undefined' ? chrome.identity.ge
 
 connectNotionBtn?.addEventListener("click", async () => {
   try {
-    const clientId = OAUTH_CLIENTS.notion.clientId;
-    if (!clientId || clientId.includes("YOUR_")) {
-      alert("Developer Setup Required: Please hardcode your Notion Client ID in options.js first.");
+    const apiBaseUrl = normalizeApiBase(apiBaseInput.value);
+    if (!apiBaseUrl) {
+      statusEl.textContent = "API Base URL is required.";
       return;
     }
 
-    const state = Math.random().toString(36).substring(2);
-    const authUrl = `${OAUTH_CLIENTS.notion.authUrl}?client_id=${clientId}&response_type=code&owner=user&redirect_uri=${encodeURIComponent(REDIRECT_URL)}&state=${state}`;
+    const values = await chrome.storage.sync.get({ authToken: "" });
+    const authToken = String(values.authToken || "").trim();
+    
+    if (!authToken) {
+      statusEl.textContent = "You must be logged in to connect Notion. Please sign in first.";
+      return;
+    }
 
     connectNotionBtn.textContent = "Connecting...";
-    const redirectUrl = await chrome.identity.launchWebAuthFlow({
-      url: authUrl,
-      interactive: true,
-    });
-
-    if (chrome.runtime.lastError || !redirectUrl) {
-      throw new Error(chrome.runtime.lastError?.message || "Auth flow failed");
-    }
-
-    const params = new URL(redirectUrl).searchParams;
-    const code = params.get("code");
-
-    if (code) {
-      await chrome.storage.local.set({ notionAuthCode: code });
-      connectNotionBtn.textContent = "Connected";
-      statusEl.textContent = "Successfully connected to Notion!";
-    }
+    const redirectTo = chrome.runtime.getURL("options.html");
+    const startUrl = `${apiBaseUrl}/api/auth/notion/start?redirect_to=${encodeURIComponent(redirectTo)}`;
+    
+    // Note: The auth token will be passed as a Bearer token by the extension via webRequest API
+    // This is handled by making the API call through a fetch with Authorization header
+    // For now, we'll open the tab which will handle the OAuth flow
+    await chrome.tabs.create({ url: startUrl });
+    statusEl.textContent = "Notion sign-in opened in a new tab. Complete auth to continue.";
   } catch (err) {
     connectNotionBtn.textContent = "Connect";
     alert(`Notion connection failed: ${err.message}`);
@@ -758,8 +812,10 @@ micSourceSelect.addEventListener("change", () => {
 });
 
 captureAuthRedirectIfPresent()
+  .then(() => captureNotionAuthRedirectIfPresent())
   .then(() => captureBillingRedirectIfPresent())
   .then(() => loadSettings())
+  .then(() => loadSavedNotionCredentials())
   .catch((err) => {
     statusEl.textContent = `Failed to load settings: ${err?.message || "unknown error"}`;
   });

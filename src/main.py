@@ -116,6 +116,14 @@ class AuthResponse(BaseModel):
     user: UserProfile
 
 
+class NotionCredentials(BaseModel):
+    notion_access_token: Optional[str] = None
+    notion_workspace_id: Optional[str] = None
+    notion_workspace_name: Optional[str] = None
+    notion_token_updated_at: Optional[datetime] = None
+    is_connected: bool = False
+
+
 _PLAN_NOTE_LIMITS: dict[str, Optional[int]] = {
     "free": None,  # Temporarily set to unlimited (free for all)
     "weekly": 14,
@@ -682,18 +690,29 @@ async def auth_google_callback(code: str, state: str):
 
 
 @app.get("/api/auth/notion/start", tags=["auth"])
-async def auth_notion_start(redirect_to: str):
+async def auth_notion_start(redirect_to: str, authorization: Optional[str] = Header(default=None)):
     if not settings.notion_oauth_client_id or not settings.notion_oauth_client_secret:
         raise HTTPException(status_code=500, detail="Notion OAuth is not configured on server")
 
     if not _is_allowed_extension_redirect(redirect_to):
         raise HTTPException(status_code=400, detail="Invalid redirect target")
 
+    # Extract user email from auth token if provided
+    user_email = None
+    if authorization:
+        try:
+            token = authorization.replace("Bearer ", "") if authorization.startswith("Bearer ") else authorization
+            payload = jwt.decode(token, settings.secret_key, algorithms=[_jwt_algorithm])
+            user_email = payload.get("email")
+        except (JWTError, AttributeError):
+            pass  # Continue without user email if token is invalid
+
     now = int(time.time())
     state_token = jwt.encode(
         {
             "redirect_to": redirect_to,
             "scope": "notion_oauth",
+            "user_email": user_email,  # Include user email for multi-tenant
             "iat": now,
             "exp": now + _notion_oauth_state_ttl_seconds,
         },
@@ -722,6 +741,7 @@ async def auth_notion_callback(code: str, state: str):
         raise HTTPException(status_code=400, detail="Invalid OAuth state") from exc
 
     redirect_to = str(state_data.get("redirect_to") or "")
+    user_email = str(state_data.get("user_email") or "").strip()
     if state_data.get("scope") != "notion_oauth" or not _is_allowed_extension_redirect(redirect_to):
         raise HTTPException(status_code=400, detail="Invalid OAuth state")
 
@@ -747,12 +767,26 @@ async def auth_notion_callback(code: str, state: str):
             raise HTTPException(status_code=401, detail="Notion token exchange failed")
 
         workspace_id = str(token_data.get("workspace_id") or "").strip()
+        workspace_name = str(token_data.get("workspace_name") or "").strip()
+
+    # Save Notion token to user's database record if user_email is available
+    if user_email:
+        session = await get_session()
+        async with session:
+            user = await session.scalar(select(AppUser).where(AppUser.email == user_email))
+            if user:
+                user.notion_access_token = notion_access_token
+                user.notion_workspace_id = workspace_id
+                user.notion_workspace_name = workspace_name or None
+                user.notion_token_updated_at = _utc_now()
+                await session.commit()
 
     redirect_url = _append_query(
         redirect_to,
         {
             "notion_access_token": notion_access_token,
             "notion_workspace_id": workspace_id,
+            "notion_workspace_name": workspace_name,
             "provider": "notion",
         },
     )
@@ -761,7 +795,7 @@ async def auth_notion_callback(code: str, state: str):
     return HTMLResponse(
         content=_oauth_success_html(
             "Notion Connected!",
-            "Your Notion account is now connected. You still need to choose the database IDs in the extension so notes are written to the correct pages.",
+            f"Your Notion workspace '{workspace_name}' is now connected. You can now record meetings and they'll be saved to your Notion!",
             redirect_url,
         )
     )
@@ -784,6 +818,33 @@ async def auth_me(authorization: Optional[str] = Header(default=None, alias="Aut
         if not user:
             raise HTTPException(status_code=401, detail="User not found")
         return _user_to_profile(user)
+
+
+@app.get("/api/auth/notion/credentials", response_model=NotionCredentials, tags=["auth"])
+async def get_notion_credentials(authorization: Optional[str] = Header(default=None, alias="Authorization")):
+    """Retrieve the authenticated user's stored Notion OAuth credentials."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+
+    token = authorization.split(" ", 1)[1].strip()
+    claims = _decode_access_token(token)
+    email = _normalize_email(claims.get("email", ""))
+    if not email:
+        raise HTTPException(status_code=401, detail="Invalid auth token")
+
+    session = await get_session()
+    async with session:
+        user = await session.scalar(select(AppUser).where(AppUser.email == email))
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        
+        return NotionCredentials(
+            notion_access_token=user.notion_access_token,
+            notion_workspace_id=user.notion_workspace_id,
+            notion_workspace_name=user.notion_workspace_name,
+            notion_token_updated_at=user.notion_token_updated_at,
+            is_connected=bool(user.notion_access_token),
+        )
 
 
 @app.get("/api/billing/plans", tags=["billing"])

@@ -53,7 +53,7 @@ async function getSettings() {
     authToken: String(syncValues.authToken || ""),
     includeMicAudio: Boolean(syncValues.includeMicAudio),
     preferredMicDeviceId: String(syncValues.preferredMicDeviceId || ""),
-    notionAccessToken: String(localValues.notionApiKey || syncValues.notionApiKey || ""),
+    notionAccessToken: String(localValues.notionAuthToken || localValues.notionApiKey || syncValues.notionApiKey || ""),
     notionMeetingsDbId: String(localValues.notionMeetingsDbId || syncValues.notionMeetingsDbId || ""),
     notionTasksDbId: String(localValues.notionTasksDbId || syncValues.notionTasksDbId || ""),
   };
@@ -176,6 +176,19 @@ async function stopRecording() {
   if (!response?.ok) {
     await setState("error", response?.error || "Failed to stop offscreen recorder.");
     throw new Error(response?.error || "Failed to stop offscreen recorder.");
+  }
+
+  // Wait for the upload to actually complete before returning
+  // The "uploaded" event from offscreen will set state to "done"
+  const maxWaitMs = 30000; // 30 second timeout
+  const startTime = Date.now();
+  
+  while (state.status === "uploading" && Date.now() - startTime < maxWaitMs) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  
+  if (state.status === "uploading") {
+    console.warn("Upload timeout - state still uploading after 30 seconds");
   }
 }
 

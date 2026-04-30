@@ -163,6 +163,13 @@ class AppUser(Base):
     subscription_start_at = Column(DateTime, nullable=True)
     subscription_renewal_at = Column(DateTime, nullable=True)
     is_active = Column(Boolean, nullable=False, default=True)
+    
+    # Notion OAuth multi-tenant support
+    notion_access_token = Column(String(500), nullable=True)
+    notion_workspace_id = Column(String(100), nullable=True)
+    notion_workspace_name = Column(String(255), nullable=True)
+    notion_token_updated_at = Column(DateTime, nullable=True)
+    
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

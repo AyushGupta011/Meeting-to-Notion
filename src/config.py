@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     notion_api_key: str = Field("", alias="NOTION_API_KEY")
     notion_meetings_db_id: str = Field("", alias="NOTION_MEETINGS_DB_ID")
     notion_tasks_db_id: str = Field("", alias="NOTION_TASKS_DB_ID")
+    notion_oauth_client_id: str = Field("", alias="NOTION_OAUTH_CLIENT_ID")
+    notion_oauth_client_secret: str = Field("", alias="NOTION_OAUTH_CLIENT_SECRET")
+    notion_oauth_callback_url: str = Field("http://localhost:8000/api/auth/notion/callback", alias="NOTION_OAUTH_CALLBACK_URL")
     notion_rate_limit_per_second: int = Field(3, alias="NOTION_RATE_LIMIT_PER_SECOND")
 
     # Chrome extension upload auth (optional)

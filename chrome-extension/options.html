@@ -52,18 +52,18 @@
         <h2>Integrations</h2>
         <p class="managed-text">Connect your tools directly to this extension.</p>
         <div class="integration-item">
-          <span>Notion</span>
+          <span>Notion account</span>
           <button id="connect-notion-btn" class="google-btn" type="button">Connect</button>
         </div>
         <details>
            <summary style="font-size:12px; color:var(--muted); margin-top:4px; font-weight:normal; cursor:pointer;">Notion Settings</summary>
            <div style="margin-top:8px;">
-             <label for="notion-api-key">Internal Integration Token (API Key)</label>
-             <input id="notion-api-key" type="password" placeholder="ntn_..." />
+             <label for="notion-api-key">Notion access token</label>
+             <input id="notion-api-key" type="password" placeholder="Auto-filled after Connect" />
              <label for="notion-meetings-db" style="margin-top:6px;">Meetings Database ID</label>
-             <input id="notion-meetings-db" type="text" placeholder="Optional" />
+             <input id="notion-meetings-db" type="text" placeholder="Required" />
              <label for="notion-tasks-db" style="margin-top:6px;">Tasks Database ID</label>
-             <input id="notion-tasks-db" type="text" placeholder="Optional" />
+             <input id="notion-tasks-db" type="text" placeholder="Required" />
            </div>
         </details>
         <div class="integration-item">
@@ -110,12 +110,6 @@
 
       <section class="actions-row">
         <button id="save" type="button">Save Settings</button>
-      </section>
-
-      <section id="managed-settings" class="managed hidden" aria-live="polite">
-        <h2>Managed Configuration</h2>
-        <p class="managed-text">Sensitive settings are hidden in production mode.</p>
-        <p class="managed-text">Active API: <span id="managed-api"></span></p>
       </section>
 
       <button id="logout-btn" class="logout-btn" type="button">Logout</button>

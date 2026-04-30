@@ -102,11 +102,26 @@ async function sendEvent(payload) {
 }
 
 async function safeSendEvent(payload) {
-  try {
-    await sendEvent(payload);
-  } catch {
-    // Background service worker can restart; event delivery failures should not block upload.
+  const maxRetries = 3;
+  let lastError;
+  
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      await sendEvent(payload);
+      return; // Success
+    } catch (error) {
+      lastError = error;
+      console.warn(`Failed to send event (attempt ${attempt}/${maxRetries}):`, payload.event, error);
+      
+      // Wait before retrying (except on last attempt)
+      if (attempt < maxRetries) {
+        await new Promise(resolve => setTimeout(resolve, 500 * attempt));
+      }
+    }
   }
+  
+  // Log final error but don't block
+  console.error(`Failed to send event after ${maxRetries} attempts:`, payload.event, lastError);
 }
 
 async function uploadBlob({ blob, apiBaseUrl, extensionKey, authToken, title, sourceUrl, meetingId, notionAccessToken, notionMeetingsDbId, notionTasksDbId }) {
