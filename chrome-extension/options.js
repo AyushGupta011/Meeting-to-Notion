@@ -25,9 +25,6 @@ const logoutBtn = document.getElementById("logout-btn");
 const editableSettingsEl = document.getElementById("editable-settings");
 const saveButton = document.getElementById("save");
 const statusEl = document.getElementById("status");
-const notionApiKeyInput = document.getElementById("notion-api-key");
-const notionMeetingsDbInput = document.getElementById("notion-meetings-db");
-const notionTasksDbInput = document.getElementById("notion-tasks-db");
 
 const DEFAULT_PLAN_DISPLAY = {
   free: { price_label: "₹0", notes_label: "3 notes/week" },
@@ -243,18 +240,15 @@ async function captureNotionAuthRedirectIfPresent() {
   const notionWorkspaceName = params.get("notion_workspace_name");
 
   await chrome.storage.local.set({
-    notionApiKey: notionAccessToken,
-    notionAuthToken: notionAccessToken,
-    notionAccessToken: notionAccessToken,
+    notionConnected: true,
     notionWorkspaceId: notionWorkspaceId || "",
     notionWorkspaceName: notionWorkspaceName || "",
   });
-
-  await saveNotionSettingsOnly();
   cleanAuthRedirectParams();
   connectNotionBtn.textContent = "Connected";
   const workspace = notionWorkspaceName ? ` (${notionWorkspaceName})` : "";
-  statusEl.textContent = `Notion connected${workspace}. Enter your meetings and tasks database IDs, then save settings.`;
+  statusEl.textContent = `Notion connected${workspace}. Select your meetings and tasks databases.`;
+  await loadSavedNotionCredentials();
 }
 
 async function renderAuthState() {
@@ -350,15 +344,6 @@ function applyMode(values) {
 }
 
 function updateIntegrationButtons(localValues = {}) {
-  const hasNotionCreds = Boolean(
-    String(localValues.notionApiKey || "").trim() ||
-    String(localValues.notionAuthToken || "").trim() ||
-    String(localValues.notionAuthCode || "").trim(),
-  );
-  if (connectNotionBtn) {
-    connectNotionBtn.textContent = hasNotionCreds ? "Connected" : "Connect";
-  }
-
   const hasGoogleCreds = Boolean(String(localValues.googleAuthToken || "").trim());
   if (connectGoogleBtn) {
     connectGoogleBtn.textContent = hasGoogleCreds ? "Connected" : "Connect";
@@ -368,25 +353,6 @@ function updateIntegrationButtons(localValues = {}) {
   if (connectZoomBtn) {
     connectZoomBtn.textContent = hasZoomCreds ? "Connected" : "Connect";
   }
-}
-
-function getNotionInputValues() {
-  return {
-    notionApiKey: notionApiKeyInput ? notionApiKeyInput.value.trim() : "",
-    notionMeetingsDbId: notionMeetingsDbInput ? notionMeetingsDbInput.value.trim() : "",
-    notionTasksDbId: notionTasksDbInput ? notionTasksDbInput.value.trim() : "",
-  };
-}
-
-async function saveNotionSettingsOnly() {
-  const notionValues = getNotionInputValues();
-  // Keep local as primary, with sync as a fallback copy across extension contexts.
-  await chrome.storage.local.set(notionValues);
-  await chrome.storage.sync.set({
-    notionMeetingsDbId: notionValues.notionMeetingsDbId,
-    notionTasksDbId: notionValues.notionTasksDbId,
-  });
-  updateIntegrationButtons(notionValues);
 }
 
 async function loadSavedNotionCredentials() {
@@ -408,9 +374,8 @@ async function loadSavedNotionCredentials() {
     if (response.ok) {
       const credentials = await response.json();
       if (credentials.is_connected) {
-        // Save to local storage for extension use
         await chrome.storage.local.set({
-          notionAccessToken: credentials.notion_access_token,
+          notionConnected: true,
           notionWorkspaceId: credentials.notion_workspace_id,
           notionWorkspaceName: credentials.notion_workspace_name,
         });
