@@ -26,7 +26,7 @@ from urllib.parse import urlencode, urlparse
 import aiofiles
 import httpx
 import razorpay
-from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from jose import JWTError, jwt
@@ -327,15 +327,21 @@ def _is_allowed_extension_redirect(redirect_to: str) -> bool:
     if parsed.scheme in {"chrome-extension", "extension", "moz-extension"}:
         return True
         
-    if parsed.scheme in {"http", "https"} and parsed.netloc in {
-        "localhost",
-        "127.0.0.1",
-        "localhost:8000",
-        "127.0.0.1:8000",
-        "localhost:3000",
-        "127.0.0.1:3000",
-    }:
-        return True
+    if parsed.scheme in {"http", "https"}:
+        netloc = parsed.netloc.lower()
+        # Allow localhost (development)
+        if netloc in {
+            "localhost",
+            "127.0.0.1",
+            "localhost:8000",
+            "127.0.0.1:8000",
+            "localhost:3000",
+            "127.0.0.1:3000",
+        }:
+            return True
+        # Allow production Railway / Vercel / custom domains
+        if netloc.endswith(".up.railway.app") or netloc.endswith(".vercel.app") or netloc.endswith(".yukt.ai") or netloc == "yukt.ai":
+            return True
     return False
 
 
