@@ -1455,6 +1455,7 @@ async def upload_recording_from_extension(
         title=title,
         meeting_id=meeting_id,
         client_credentials=client_credentials,
+        host_email=user_email,
     )
 
     if user is not None:

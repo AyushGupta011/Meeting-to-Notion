@@ -312,6 +312,7 @@ async def ingest_manual_upload(
     title: str = "Manual upload",
     meeting_id: Optional[str] = None,
     client_credentials: Optional[dict] = None,
+    host_email: Optional[str] = None,
 ) -> str:
     import uuid
     mid = meeting_id or f"manual_{uuid.uuid4().hex[:8]}"
@@ -323,6 +324,8 @@ async def ingest_manual_upload(
         "title": title,
         "start_time": datetime.utcnow().isoformat(),
     }
+    if host_email:
+        payload["host_email"] = host_email
     if client_credentials:
         payload["client_credentials"] = client_credentials
         
