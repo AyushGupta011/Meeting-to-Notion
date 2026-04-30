@@ -11,6 +11,29 @@ const state = {
   error: null,
 };
 
+// Keep-alive mechanism: prevents Chrome MV3 service worker from dying
+// during long recordings (supports 30+ minute recordings)
+let keepAliveInterval = null;
+
+function startKeepAlive() {
+  stopKeepAlive();
+  // Ping every 20 seconds to keep the service worker alive
+  keepAliveInterval = setInterval(() => {
+    if (state.status === "recording" || state.status === "uploading") {
+      chrome.runtime.getPlatformInfo(() => {});
+    } else {
+      stopKeepAlive();
+    }
+  }, 20000);
+}
+
+function stopKeepAlive() {
+  if (keepAliveInterval) {
+    clearInterval(keepAliveInterval);
+    keepAliveInterval = null;
+  }
+}
+
 function buildMeetingId() {
   return `ext_${Date.now().toString(36)}`;
 }
@@ -89,6 +112,7 @@ function resetRecorderState() {
   state.sourceUrl = "";
   state.meetingId = "";
   state.startedAt = null;
+  stopKeepAlive();
 }
 
 async function notifyPopup() {
@@ -161,6 +185,16 @@ async function startRecording({ tabId, title, sourceUrl }) {
   }
 
   await setState("recording", null);
+
+  // Start keep-alive to prevent service worker from dying during long recordings
+  startKeepAlive();
+
+  // Open the popup so the user can see recording status
+  try {
+    await chrome.action.openPopup();
+  } catch {
+    // openPopup() may not be available in all contexts; ignore
+  }
 }
 
 async function stopRecording() {
@@ -178,15 +212,15 @@ async function stopRecording() {
 
   // Wait for the upload to actually complete before returning
   // The "uploaded" event from offscreen will set state to "done"
-  const maxWaitMs = 30000; // 30 second timeout
+  const maxWaitMs = 300000; // 5 minute timeout for large recordings
   const startTime = Date.now();
   
   while (state.status === "uploading" && Date.now() - startTime < maxWaitMs) {
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await new Promise(resolve => setTimeout(resolve, 500));
   }
   
   if (state.status === "uploading") {
-    console.warn("Upload timeout - state still uploading after 30 seconds");
+    console.warn("Upload timeout - state still uploading after 5 minutes");
   }
 }
 

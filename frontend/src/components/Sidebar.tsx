@@ -15,7 +15,7 @@ export default function Sidebar() {
           <div className={styles.brandIconWrapper}>
             <span className={styles.brandIcon}>Y</span>
           </div>
-          <span className={styles.brandName}>Yukt.ai</span>
+          <span className={styles.brandName}>Yukt</span>
           <span className={styles.bellIcon}>🔔</span>
         </div>
 
@@ -28,7 +28,7 @@ export default function Sidebar() {
           </div>
           <span className={styles.dropdownIcon}>▼</span>
         </div>
-        
+
         {/* Get Pro For Free */}
         <button className={styles.getProBtn}>
           🎁 Get Pro For Free
@@ -36,50 +36,50 @@ export default function Sidebar() {
 
         <nav className={styles.navMenu}>
           <Link href="/home" className={`${styles.navItem} ${pathname === '/home' ? styles.active : ''}`}>
-             🏠 Home
+            🏠 Home
           </Link>
           <Link href="/chat" className={`${styles.navItem} ${pathname === '/chat' ? styles.active : ''}`}>
-             💬 AI Chat
+            💬 AI Chat
           </Link>
           <Link href="/integrations" className={`${styles.navItem} ${pathname === '/integrations' ? styles.active : ''}`}>
-             🔌 Integrations
+            🔌 Integrations
           </Link>
 
           <div className={styles.sectionHeader}>
-             <span className={styles.collapseIcon}>v</span>
-             CHANNELS
+            <span className={styles.collapseIcon}>v</span>
+            CHANNELS
           </div>
           <div className={`${styles.navItem} ${styles.subItem}`}>
-             # General
+            # General
           </div>
 
           <div className={styles.sectionHeader}>
-             <span className={styles.collapseIcon}>v</span>
-             DIRECT MESSAGES
+            <span className={styles.collapseIcon}>v</span>
+            DIRECT MESSAGES
           </div>
 
           <div className={styles.sectionHeader}>
-             <span className={styles.collapseIcon}>v</span>
-             FOLDERS
+            <span className={styles.collapseIcon}>v</span>
+            FOLDERS
           </div>
         </nav>
       </div>
 
       <div className={styles.bottomSection}>
-         {/* Plan limit widget */}
-         <div className={styles.planWidget}>
-            <div className={styles.planHeader}>
-              <span className={styles.planName}>Basic</span>
-              <span className={styles.planDot}></span>
-            </div>
-            <div className={styles.planLimits}>
-              5 of 300 monthly mins used
-            </div>
-            <div className={styles.progressBar}>
-               <div className={styles.progressFill} style={{ width: '5%' }}></div>
-            </div>
-            <button className={styles.upgradeBtn}>Get Yukt.ai Pro</button>
-         </div>
+        {/* Plan limit widget */}
+        <div className={styles.planWidget}>
+          <div className={styles.planHeader}>
+            <span className={styles.planName}>Basic</span>
+            <span className={styles.planDot}></span>
+          </div>
+          <div className={styles.planLimits}>
+            5 of 300 monthly mins used
+          </div>
+          <div className={styles.progressBar}>
+            <div className={styles.progressFill} style={{ width: '5%' }}></div>
+          </div>
+          <button className={styles.upgradeBtn}>Get Yukt Pro</button>
+        </div>
       </div>
     </aside>
   );

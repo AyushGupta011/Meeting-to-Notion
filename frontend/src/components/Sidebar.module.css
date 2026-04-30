@@ -62,20 +62,21 @@
   align-items: center;
   gap: 0.75rem;
   padding: 0.5rem;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--surface-border);
   border-radius: 8px;
-  background-color: rgba(0, 0, 0, 0.2);
+  background-color: rgba(0, 0, 0, 0.02);
   cursor: pointer;
+  transition: all 0.2s ease;
 }
 
 .userProfile:hover {
-  background-color: rgba(255, 255, 255, 0.05);
+  background-color: rgba(0, 0, 0, 0.05);
 }
 
 .avatar {
   width: 32px;
   height: 32px;
-  background-color: #333;
+  background-color: var(--primary);
   color: white;
   border-radius: 50%;
   display: flex;
@@ -101,7 +102,7 @@
 
 .userEmail {
   font-size: 0.75rem;
-  color: #a1a1aa;
+  color: #64748b;
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
@@ -109,12 +110,12 @@
 
 .dropdownIcon {
   font-size: 0.7rem;
-  color: #a1a1aa;
+  color: #64748b;
 }
 
 .getProBtn {
   background-color: transparent;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--surface-border);
   color: var(--foreground);
   border-radius: 8px;
   padding: 0.6rem;
@@ -125,11 +126,13 @@
   justify-content: center;
   gap: 0.5rem;
   margin-bottom: 0.5rem;
+  transition: all 0.2s ease;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
 }
 
 .getProBtn:hover {
-  background-color: rgba(255, 255, 255, 0.05);
-  border-color: rgba(255, 255, 255, 0.2);
+  background-color: rgba(0, 0, 0, 0.03);
+  border-color: rgba(0, 0, 0, 0.15);
 }
 
 .navMenu {
@@ -144,7 +147,7 @@
   gap: 0.75rem;
   padding: 0.6rem 0.75rem;
   border-radius: 6px;
-  color: #a1a1aa;
+  color: #64748b;
   font-size: 0.9rem;
   font-weight: 500;
   transition: all 0.2s;
@@ -152,7 +155,7 @@
 }
 
 .navItem:hover {
-  background-color: rgba(255, 255, 255, 0.05);
+  background-color: rgba(0, 0, 0, 0.04);
   color: var(--foreground);
 }
 
@@ -190,10 +193,11 @@
 }
 
 .planWidget {
-  background-color: rgba(0, 0, 0, 0.2);
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  background-color: rgba(255, 255, 255, 0.7);
+  border: 1px solid var(--surface-border);
   border-radius: 8px;
   padding: 1rem;
+  box-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.05);
 }
 
 .planHeader {
@@ -214,14 +218,14 @@
 
 .planLimits {
   font-size: 0.75rem;
-  color: #a1a1aa;
+  color: #64748b;
   margin-bottom: 0.75rem;
 }
 
 .progressBar {
   width: 100%;
   height: 4px;
-  background-color: rgba(255, 255, 255, 0.1);
+  background-color: rgba(0, 0, 0, 0.1);
   border-radius: 2px;
   margin-bottom: 0.75rem;
   overflow: hidden;

@@ -26,8 +26,13 @@
   padding-bottom: 0.75rem;
   font-size: 0.9rem;
   font-weight: 600;
-  color: #a1a1aa;
+  color: #64748b;
   cursor: pointer;
+  transition: color 0.2s;
+}
+
+.tab:hover {
+  color: var(--foreground);
 }
 
 .activeTab {
@@ -60,7 +65,7 @@
 
 .sectionSubTitle {
   font-size: 0.95rem;
-  color: #a1a1aa;
+  color: #64748b;
   margin-top: 0.5rem;
 }
 
@@ -143,7 +148,7 @@
 
 .description {
   font-size: 0.9rem;
-  color: #a1a1aa;
+  color: #475569;
   line-height: 1.5;
 }
 
@@ -216,21 +221,24 @@
 /* ====== Notion Card Styles ====== */
 
 .notionCard {
-  background: linear-gradient(135deg, rgba(78, 93, 251, 0.04), rgba(255, 255, 255, 0.02));
-  border: 1px solid rgba(78, 93, 251, 0.12);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.9), rgba(248, 250, 252, 0.6));
+  border: 1px solid rgba(79, 70, 229, 0.2);
   border-radius: 14px;
   padding: 1.5rem !important;
   margin-bottom: 0.5rem;
-  transition: border-color 0.3s ease;
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+  box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.05);
 }
 
 .notionCard:hover {
-  border-color: rgba(78, 93, 251, 0.3);
+  border-color: rgba(79, 70, 229, 0.5);
+  box-shadow: 0 8px 30px -4px rgba(0, 0, 0, 0.1);
 }
 
 .notionLogo {
   background: #ffffff !important;
-  border: 1px solid rgba(255, 255, 255, 0.15) !important;
+  border: 1px solid rgba(0, 0, 0, 0.05) !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
 }
 
 /* Database Picker */
@@ -238,7 +246,7 @@
 .dbPicker {
   margin-top: 1rem;
   padding: 1rem;
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(241, 245, 249, 0.6);
   border: 1px solid var(--surface-border);
   border-radius: 10px;
   display: flex;
@@ -267,7 +275,7 @@
 .dbLabel {
   font-size: 0.8rem;
   font-weight: 600;
-  color: #a1a1aa;
+  color: #64748b;
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
@@ -276,17 +284,18 @@
   padding: 0.6rem 0.75rem;
   border-radius: 8px;
   border: 1px solid var(--surface-border);
-  background: var(--background);
+  background: #ffffff;
   color: var(--foreground);
   font-size: 0.9rem;
   font-family: inherit;
   appearance: none;
   cursor: pointer;
-  transition: border-color 0.2s ease;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='%23a1a1aa' viewBox='0 0 16 16'%3E%3Cpath d='M8 11L3 6h10z'/%3E%3C/svg%3E");
+  transition: all 0.2s ease;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='%2364748b' viewBox='0 0 16 16'%3E%3Cpath d='M8 11L3 6h10z'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 0.75rem center;
   padding-right: 2rem;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
 }
 
 .dbSelect:focus {

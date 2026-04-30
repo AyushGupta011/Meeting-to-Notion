@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, Suspense } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import styles from "./integrations.module.css";
 
@@ -192,7 +193,7 @@ function IntegrationsContent() {
       <div className={styles.tabsContainer}>
         <div className={styles.tab}>General</div>
         <div className={styles.tab}>Meetings</div>
-        <div className={styles.tab}>Plans</div>
+        <Link href="/plans" className={styles.tab} style={{ textDecoration: 'none' }}>Plans</Link>
         <div className={`${styles.tab} ${styles.activeTab}`}>Integrations</div>
         <div className={styles.tab}>Notifications</div>
         <div className={styles.tab}>Templates</div>
