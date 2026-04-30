@@ -4,6 +4,9 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import styles from "./page.module.css";
 
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
+
 export default function SignUp() {
   const [success, setSuccess] = useState(false);
 
@@ -18,7 +21,10 @@ export default function SignUp() {
         provider: params.get("provider"),
       };
       
+      // Store in both keys for compatibility
+      localStorage.setItem("auth_token", token);
       localStorage.setItem("authToken", token);
+      localStorage.setItem("auth_user", JSON.stringify(user));
       
       window.postMessage({
         type: "YUKT_AUTH_SUCCESS",
@@ -26,6 +32,8 @@ export default function SignUp() {
         user: user
       }, "*");
       
+      // Clean URL and redirect
+      window.history.replaceState({}, "", "/signup");
       setTimeout(() => {
          window.location.href = "/home";
       }, 1000);
@@ -33,7 +41,8 @@ export default function SignUp() {
   }, []);
 
   const handleGoogleSignup = () => {
-    window.location.href = "http://localhost:8000/api/auth/google/start?redirect_to=" + encodeURIComponent("http://localhost:3000/signup");
+    const redirectTo = encodeURIComponent(window.location.origin + "/signup");
+    window.location.href = `${API_BASE}/api/auth/google/start?redirect_to=${redirectTo}`;
   };
 
   return (

@@ -997,11 +997,14 @@ async def list_notion_databases(authorization: Optional[str] = Header(default=No
                     else:
                         title_text = "Untitled"
                     
+                    icon_data = result.get("icon")
+                    icon_emoji = icon_data.get("emoji", "") if isinstance(icon_data, dict) else ""
+                    
                     databases.append(NotionDatabase(
                         id=db_id,
                         title=title_text,
                         url=result.get("url", ""),
-                        icon=result.get("icon", {}).get("emoji", ""),
+                        icon=icon_emoji,
                     ))
                 
                 # Check for pagination
