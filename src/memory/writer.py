@@ -113,6 +113,21 @@ class NotionWriterAgent:
             title = f"🔴 LIVE: {title}"
 
         properties = self._build_meeting_properties(data, title)
+        
+        # Fetch the database schema and filter out properties that don't exist
+        try:
+            db_info = await self._api_get(f"/databases/{db_id}", token)
+            existing_props = set(db_info.get("properties", {}).keys())
+            # Always keep "Name" (title property) — it always exists
+            properties = {
+                k: v for k, v in properties.items()
+                if k in existing_props or k == "Name"
+            }
+        except Exception as e:
+            logger.warning("notion.schema_fetch_failed", error=str(e), db_id=db_id)
+            # If we can't fetch schema, only send the title to be safe
+            properties = {"Name": properties.get("Name", {"title": [{"text": {"content": title[:2000]}}]})}
+
         children = self._build_meeting_body(data)
 
         payload = {
@@ -209,6 +224,18 @@ class NotionWriterAgent:
                 _heading_block("Context"),
                 _quote_block(task["context"]),
             ]
+
+        # Filter properties against actual DB schema
+        try:
+            db_info = await self._api_get(f"/databases/{db_id}", token)
+            existing_props = set(db_info.get("properties", {}).keys())
+            properties = {
+                k: v for k, v in properties.items()
+                if k in existing_props or k == "Name"
+            }
+        except Exception as e:
+            logger.warning("notion.task_schema_fetch_failed", error=str(e))
+            properties = {"Name": properties["Name"]}
 
         payload = {
             "parent": {"database_id": db_id},
