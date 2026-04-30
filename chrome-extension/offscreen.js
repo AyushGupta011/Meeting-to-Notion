@@ -139,9 +139,8 @@ async function uploadBlob({ blob, apiBaseUrl, extensionKey, authToken, title, so
     headers.Authorization = `Bearer ${authToken}`;
   }
   
-  if (notionAccessToken) headers["X-Notion-Access-Token"] = notionAccessToken;
-  if (notionMeetingsDbId) headers["X-Notion-Meetings-Db-Id"] = notionMeetingsDbId;
-  if (notionTasksDbId) headers["X-Notion-Tasks-Db-Id"] = notionTasksDbId;
+  // Notion credentials are now managed server-side (fetched from user's DB record).
+  // No need to send them from the extension.
 
   const response = await fetch(`${apiBaseUrl}/api/extension/upload`, {
     method: "POST",

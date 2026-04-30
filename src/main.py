@@ -1463,9 +1463,12 @@ async def upload_recording_from_extension(
 
 
     client_credentials = {}
-    client_credentials["notion_access_token"] = notion_access_token
-    client_credentials["notion_meetings_db_id"] = notion_meetings_db_id
-    client_credentials["notion_tasks_db_id"] = notion_tasks_db_id
+    if notion_access_token:
+        client_credentials["notion_access_token"] = notion_access_token
+    if notion_meetings_db_id:
+        client_credentials["notion_meetings_db_id"] = notion_meetings_db_id
+    if notion_tasks_db_id:
+        client_credentials["notion_tasks_db_id"] = notion_tasks_db_id
 
     mid = await ingest_manual_upload(
         file_path=tmp_name,
