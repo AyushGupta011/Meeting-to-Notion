@@ -63,6 +63,7 @@ _startup_status: dict[str, bool] = {
 _startup_dependency_timeout_seconds = 8
 _jwt_algorithm = "HS256"
 _google_oauth_state_ttl_seconds = 600
+_notion_oauth_state_ttl_seconds = 600
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 
 
@@ -273,6 +274,24 @@ def _append_query(url: str, values: dict[str, str]) -> str:
     return f"{url}{separator}{urlencode(values)}"
 
 
+def _oauth_success_html(title: str, message: str, redirect_url: str) -> str:
+        return f"""
+        <!DOCTYPE html>
+        <html>
+            <head>
+                <title>{title}</title>
+            </head>
+            <body style="font-family: sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; background-color: #121212; color: #ffffff;">
+                <div style="text-align: center; background: #1e1e1e; padding: 40px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.5); max-width: 520px;">
+                    <h2 style="margin-top: 0; color: #4cd137;">{title}</h2>
+                    <p style="color: #aaaaaa; margin-bottom: 24px;">{message}</p>
+                    <a href="{redirect_url}" style="display: inline-block; padding: 12px 24px; background: #6c5ce7; color: white; text-decoration: none; border-radius: 8px; font-weight: bold; margin-top: 10px;">Return to Extension</a>
+                </div>
+            </body>
+        </html>
+        """
+
+
 def _get_razorpay_client() -> razorpay.Client:
     if not settings.razorpay_key_id or not settings.razorpay_key_secret:
         raise HTTPException(status_code=503, detail="Razorpay is not configured on server")
@@ -451,9 +470,15 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"] if not settings.is_production else [],
+    allow_origins=[
+        "chrome-extension://*",
+        "http://localhost:3000",
+        "http://localhost:8000",
+        "http://localhost:5173",
+    ] if settings.is_production else ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
+    allow_credentials=True,
 )
 
 #Routers
@@ -646,27 +671,100 @@ async def auth_google_callback(code: str, state: str):
             "provider": "google",
         },
     )
-    
-    # Return an HTML page requesting manual click. 
-    # (Automatic meta-refresh or JS redirects to chrome-extension:// schemes are blocked 
-    # by Chrome as 'invalid', and standard 307s are blocked by Brave Shields).
-    html_content = f"""
-    <!DOCTYPE html>
-    <html>
-      <head>
-        <title>Login Successful</title>
-      </head>
-      <body style="font-family: sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; background-color: #121212; color: #ffffff;">
-        <div style="text-align: center; background: #1e1e1e; padding: 40px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.5);">
-          <h2 style="margin-top: 0; color: #4cd137;">Login Successful!</h2>
-          <p style="color: #aaaaaa; margin-bottom: 24px;">Your account has been securely authenticated.</p>
-          <a href="{redirect_url}" style="display: inline-block; padding: 12px 24px; background: #6c5ce7; color: white; text-decoration: none; border-radius: 8px; font-weight: bold; margin-top: 10px;">Return to Extension</a>
-        </div>
-      </body>
-    </html>
-    """
     from fastapi.responses import HTMLResponse
-    return HTMLResponse(content=html_content)
+    return HTMLResponse(
+        content=_oauth_success_html(
+            "Login Successful!",
+            "Your account has been securely authenticated.",
+            redirect_url,
+        )
+    )
+
+
+@app.get("/api/auth/notion/start", tags=["auth"])
+async def auth_notion_start(redirect_to: str):
+    if not settings.notion_oauth_client_id or not settings.notion_oauth_client_secret:
+        raise HTTPException(status_code=500, detail="Notion OAuth is not configured on server")
+
+    if not _is_allowed_extension_redirect(redirect_to):
+        raise HTTPException(status_code=400, detail="Invalid redirect target")
+
+    now = int(time.time())
+    state_token = jwt.encode(
+        {
+            "redirect_to": redirect_to,
+            "scope": "notion_oauth",
+            "iat": now,
+            "exp": now + _notion_oauth_state_ttl_seconds,
+        },
+        settings.secret_key,
+        algorithm=_jwt_algorithm,
+    )
+
+    params = urlencode(
+        {
+            "client_id": settings.notion_oauth_client_id,
+            "response_type": "code",
+            "owner": "user",
+            "redirect_uri": settings.notion_oauth_callback_url,
+            "state": state_token,
+        }
+    )
+    auth_url = f"https://api.notion.com/v1/oauth/authorize?{params}"
+    return RedirectResponse(url=auth_url)
+
+
+@app.get("/api/auth/notion/callback", tags=["auth"])
+async def auth_notion_callback(code: str, state: str):
+    try:
+        state_data = jwt.decode(state, settings.secret_key, algorithms=[_jwt_algorithm])
+    except JWTError as exc:
+        raise HTTPException(status_code=400, detail="Invalid OAuth state") from exc
+
+    redirect_to = str(state_data.get("redirect_to") or "")
+    if state_data.get("scope") != "notion_oauth" or not _is_allowed_extension_redirect(redirect_to):
+        raise HTTPException(status_code=400, detail="Invalid OAuth state")
+
+    token_payload = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": settings.notion_oauth_callback_url,
+    }
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        token_response = await client.post(
+            "https://api.notion.com/v1/oauth/token",
+            data=token_payload,
+            auth=(settings.notion_oauth_client_id, settings.notion_oauth_client_secret),
+            headers={"Accept": "application/json"},
+        )
+        if token_response.status_code >= 400:
+            raise HTTPException(status_code=401, detail="Notion token exchange failed")
+
+        token_data = token_response.json()
+        notion_access_token = str(token_data.get("access_token") or "").strip()
+        if not notion_access_token:
+            raise HTTPException(status_code=401, detail="Notion token exchange failed")
+
+        workspace_id = str(token_data.get("workspace_id") or "").strip()
+
+    redirect_url = _append_query(
+        redirect_to,
+        {
+            "notion_access_token": notion_access_token,
+            "notion_workspace_id": workspace_id,
+            "provider": "notion",
+        },
+    )
+
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse(
+        content=_oauth_success_html(
+            "Notion Connected!",
+            "Your Notion account is now connected. You still need to choose the database IDs in the extension so notes are written to the correct pages.",
+            redirect_url,
+        )
+    )
 
 
 @app.get("/api/auth/me", response_model=UserProfile, tags=["auth"])
