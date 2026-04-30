@@ -60,10 +60,26 @@
            <div style="margin-top:8px;">
              <label for="notion-api-key">Notion access token</label>
              <input id="notion-api-key" type="password" placeholder="Auto-filled after Connect" />
-             <label for="notion-meetings-db" style="margin-top:6px;">Meetings Database ID</label>
-             <input id="notion-meetings-db" type="text" placeholder="Required" />
-             <label for="notion-tasks-db" style="margin-top:6px;">Tasks Database ID</label>
-             <input id="notion-tasks-db" type="text" placeholder="Required" />
+             
+             <div id="notion-db-selector" style="margin-top:10px; display:none;">
+               <p style="font-size:12px; color:var(--muted); margin-bottom:6px;">Select where to save your meeting notes:</p>
+               <label for="notion-meetings-db-select" style="margin-top:6px;">Meetings Database</label>
+               <select id="notion-meetings-db-select" style="width:100%; padding:6px; border-radius:4px; border:1px solid #ccc;">
+                 <option value="">Loading databases...</option>
+               </select>
+               
+               <label for="notion-tasks-db-select" style="margin-top:6px;">Tasks Database</label>
+               <select id="notion-tasks-db-select" style="width:100%; padding:6px; border-radius:4px; border:1px solid #ccc;">
+                 <option value="">Loading databases...</option>
+               </select>
+               
+               <button id="save-notion-dbs-btn" style="margin-top:8px; padding:6px 12px; background:#007AFF; color:white; border:none; border-radius:4px; cursor:pointer;" type="button">Save Database Selection</button>
+             </div>
+             
+             <label for="notion-meetings-db" style="margin-top:6px;">Meetings Database ID (manual)</label>
+             <input id="notion-meetings-db" type="text" placeholder="Optional - for manual entry" />
+             <label for="notion-tasks-db" style="margin-top:6px;">Tasks Database ID (manual)</label>
+             <input id="notion-tasks-db" type="text" placeholder="Optional - for manual entry" />
            </div>
         </details>
         <div class="integration-item">

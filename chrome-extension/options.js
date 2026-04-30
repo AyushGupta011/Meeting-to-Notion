@@ -418,11 +418,66 @@ async function loadSavedNotionCredentials() {
         connectNotionBtn.textContent = "Connected";
         const workspace = credentials.notion_workspace_name ? ` (${credentials.notion_workspace_name})` : "";
         statusEl.textContent = `Notion connected${workspace}.`;
+        
+        // Load available databases and show selector
+        await loadNotionDatabases(apiBaseUrl, authToken);
       }
     }
   } catch (err) {
     console.debug("Could not load saved Notion credentials:", err);
     // Silently fail - not critical
+  }
+}
+
+async function loadNotionDatabases(apiBaseUrl, authToken) {
+  try {
+    const dbSelectorEl = document.getElementById("notion-db-selector");
+    const meetingsSelectEl = document.getElementById("notion-meetings-db-select");
+    const tasksSelectEl = document.getElementById("notion-tasks-db-select");
+    
+    if (!meetingsSelectEl || !tasksSelectEl) return;
+    
+    // Show selector
+    if (dbSelectorEl) dbSelectorEl.style.display = "block";
+    
+    const response = await fetch(`${apiBaseUrl}/api/auth/notion/databases`, {
+      headers: {
+        "Authorization": `Bearer ${authToken}`,
+      },
+    });
+
+    if (!response.ok) {
+      console.debug("Could not fetch Notion databases:", response.status);
+      return;
+    }
+
+    const data = await response.json();
+    const databases = data.databases || [];
+    
+    if (databases.length === 0) {
+      meetingsSelectEl.innerHTML = '<option value="">No databases found</option>';
+      tasksSelectEl.innerHTML = '<option value="">No databases found</option>';
+      return;
+    }
+
+    // Populate both selects
+    const options = databases.map(db => 
+      `<option value="${db.id}">${db.icon || '📄'} ${db.title}</option>`
+    ).join('');
+    
+    meetingsSelectEl.innerHTML = `<option value="">Select meetings database...</option>${options}`;
+    tasksSelectEl.innerHTML = `<option value="">Select tasks database...</option>${options}`;
+    
+    // Load saved selections if available
+    const saved = await chrome.storage.sync.get({
+      notionMeetingsDbId: "",
+      notionTasksDbId: "",
+    });
+    
+    if (saved.notionMeetingsDbId) meetingsSelectEl.value = saved.notionMeetingsDbId;
+    if (saved.notionTasksDbId) tasksSelectEl.value = saved.notionTasksDbId;
+  } catch (err) {
+    console.debug("Error loading Notion databases:", err);
   }
 }
 
@@ -785,6 +840,40 @@ connectZoomBtn?.addEventListener("click", async () => {
     connectZoomBtn.textContent = "Connect";
     alert(`Zoom connection failed: ${err.message}`);
     statusEl.textContent = `Zoom connection failed: ${err.message}`;
+  }
+});
+
+// Save Notion database selection
+document.getElementById("save-notion-dbs-btn")?.addEventListener("click", async () => {
+  try {
+    const meetingsDbId = document.getElementById("notion-meetings-db-select")?.value || "";
+    const tasksDbId = document.getElementById("notion-tasks-db-select")?.value || "";
+    
+    if (!meetingsDbId || !tasksDbId) {
+      statusEl.textContent = "Please select both meetings and tasks databases.";
+      return;
+    }
+
+    // Save to sync storage
+    await chrome.storage.sync.set({
+      notionMeetingsDbId: meetingsDbId,
+      notionTasksDbId: tasksDbId,
+    });
+
+    // Also save to manual input fields for consistency
+    await chrome.storage.sync.set({
+      notionValues: {
+        notionMeetingsDbId: meetingsDbId,
+        notionTasksDbId: tasksDbId,
+      },
+    });
+
+    statusEl.textContent = "Notion databases saved successfully!";
+    setTimeout(() => {
+      statusEl.textContent = "";
+    }, 3000);
+  } catch (err) {
+    statusEl.textContent = `Failed to save databases: ${err.message}`;
   }
 });
 
