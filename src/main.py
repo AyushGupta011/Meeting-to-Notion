@@ -818,7 +818,7 @@ async def auth_notion_callback(code: str, state: str):
     async with httpx.AsyncClient(timeout=20.0) as client:
         token_response = await client.post(
             "https://api.notion.com/v1/oauth/token",
-            data=token_payload,
+            json=token_payload,
             auth=(settings.notion_oauth_client_id, settings.notion_oauth_client_secret),
             headers={"Accept": "application/json"},
         )

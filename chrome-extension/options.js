@@ -477,9 +477,7 @@ async function loadSettings() {
     notionTasksDbId: String(localValues.notionTasksDbId || syncNotionValues.notionTasksDbId || ""),
   };
 
-  if (notionApiKeyInput) notionApiKeyInput.value = mergedNotionValues.notionApiKey;
-  if (notionMeetingsDbInput) notionMeetingsDbInput.value = mergedNotionValues.notionMeetingsDbId;
-  if (notionTasksDbInput) notionTasksDbInput.value = mergedNotionValues.notionTasksDbId;
+
   updateIntegrationButtons({
     ...localValues,
     ...mergedNotionValues,
@@ -606,7 +604,7 @@ async function saveSettings() {
     return;
   }
 
-  await saveNotionSettingsOnly();
+
 
   await chrome.storage.sync.set({
     apiBaseUrl,
@@ -825,13 +823,30 @@ document.getElementById("save-notion-dbs-btn")?.addEventListener("click", async 
       notionTasksDbId: tasksDbId,
     });
 
-    // Also save to manual input fields for consistency
-    await chrome.storage.sync.set({
-      notionValues: {
-        notionMeetingsDbId: meetingsDbId,
-        notionTasksDbId: tasksDbId,
-      },
+    // Also save to local storage to override any old values that background.js might pick up
+    await chrome.storage.local.set({
+      notionMeetingsDbId: meetingsDbId,
+      notionTasksDbId: tasksDbId,
     });
+
+    // Send the databases to the backend so the agent can use them
+    const values = await chrome.storage.sync.get({ apiBaseUrl: "http://localhost:8000", authToken: "" });
+    const apiBaseUrl = normalizeApiBase(values.apiBaseUrl);
+    const token = String(values.authToken || "").trim();
+
+    if (apiBaseUrl && token) {
+      await fetch(`${apiBaseUrl}/api/auth/notion/set-databases`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          notion_meetings_db_id: meetingsDbId,
+          notion_tasks_db_id: tasksDbId,
+        }),
+      });
+    }
 
     statusEl.textContent = "Notion databases saved successfully!";
     setTimeout(() => {
@@ -854,16 +869,7 @@ micSourceSelect.addEventListener("change", () => {
   saveCapturePrefsOnly().catch(() => { });
 });
 
-[notionApiKeyInput, notionMeetingsDbInput, notionTasksDbInput].forEach((input) => {
-  if (!input) {
-    return;
-  }
-  const persist = () => {
-    saveNotionSettingsOnly().catch(() => { });
-  };
-  input.addEventListener("change", persist);
-  input.addEventListener("blur", persist);
-});
+
 
 captureAuthRedirectIfPresent()
   .then(() => captureNotionAuthRedirectIfPresent())
