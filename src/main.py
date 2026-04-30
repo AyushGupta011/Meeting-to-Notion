@@ -88,6 +88,10 @@ async def _run_database_migrations():
     
     # Define migrations as (column_name, column_definition)
     migrations = [
+        ("notion_access_token", "VARCHAR(500)"),
+        ("notion_workspace_id", "VARCHAR(100)"),
+        ("notion_workspace_name", "VARCHAR(255)"),
+        ("notion_token_updated_at", "TIMESTAMP"),
         ("notion_meetings_db_id", "VARCHAR(100)"),
         ("notion_tasks_db_id", "VARCHAR(100)"),
     ]
