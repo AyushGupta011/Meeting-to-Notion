@@ -1129,12 +1129,6 @@ async def billing_checkout_session(
                 "customer_notify": 1,
                 "total_count": 1,
                 "quantity": 1,
-                "notes": {
-                "app_user_id": str(user.id),
-                "app_user_email": user.email,
-                "plan": plan,
-                "created_at": now.isoformat(),
-            },
                 "expire_by": int((now + timedelta(hours=1)).timestamp()),
             }
         )
@@ -1151,17 +1145,22 @@ async def billing_checkout_session(
             },
         )
 
-        client.subscription.edit(
-            subscription_id,
-            {
-                "notes": {
-                    "app_user_id": str(user.id),
-                    "app_user_email": user.email,
-                    "plan": plan,
-                    "callback_url": callback_url,
+        try:
+            client.subscription.edit(
+                subscription_id,
+                {
+                    "notes": {
+                        "app_user_id": str(user.id),
+                        "app_user_email": user.email,
+                        "plan": plan,
+                        "callback_url": callback_url,
+                        "created_at": now.isoformat(),
+                    },
                 },
-            },
-        )
+            )
+        except Exception as edit_exc:
+            # If edit fails, we can still proceed since the subscription was created
+            print(f"Warning: Failed to add notes to Razorpay subscription: {edit_exc}")
 
         short_url = str(subscription.get("short_url") or "").strip()
         checkout_url = short_url or callback_url
