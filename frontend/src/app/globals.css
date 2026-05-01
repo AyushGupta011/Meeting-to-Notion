@@ -22,33 +22,10 @@ body {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
   position: relative;
 }
 
-/* Dynamic Animated Background - Light Mode */
-body::before {
-  content: "";
-  position: absolute;
-  top: -50%;
-  left: -50%;
-  width: 200%;
-  height: 200%;
-  /* Multiple soft radial gradients for a mesh-like feel */
-  background: 
-    radial-gradient(circle at 50% 50%, rgba(79, 70, 229, 0.08), transparent 40%),
-    radial-gradient(circle at 80% 20%, rgba(56, 189, 248, 0.05), transparent 50%),
-    radial-gradient(circle at 20% 80%, rgba(236, 72, 153, 0.03), transparent 50%);
-  animation: rotateLight 90s linear infinite;
-  z-index: -1;
-  pointer-events: none;
-}
 
-@keyframes rotateLight {
-  0% { transform: rotate(0deg) scale(1); }
-  50% { transform: rotate(180deg) scale(1.1); }
-  100% { transform: rotate(360deg) scale(1); }
-}
 
 a {
   color: inherit;

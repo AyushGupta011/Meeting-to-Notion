@@ -577,3 +577,120 @@
 .footerBottom a:hover {
   color: white;
 }
+
+/* Responsive Styles */
+@media (max-width: 1024px) {
+  .hero {
+    padding: 3rem 2rem;
+    gap: 2rem;
+  }
+  
+  .headline {
+    font-size: 3.5rem;
+  }
+  
+  .visualBox {
+    height: 450px;
+  }
+  
+  .featureGrid {
+    grid-template-columns: 1fr;
+    padding: 0 1.5rem;
+  }
+  
+  .tall, .rowSpan {
+    min-height: 400px;
+    grid-row: auto;
+    grid-column: auto;
+  }
+}
+
+@media (max-width: 768px) {
+  .navbar {
+    padding: 1rem 1.5rem;
+  }
+  
+  .navLinks, .demoLink {
+    display: none;
+  }
+  
+  .hero {
+    flex-direction: column;
+    padding: 2rem 1.5rem;
+    text-align: center;
+  }
+  
+  .heroContent {
+    max-width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  
+  .headline {
+    font-size: 2.8rem;
+  }
+  
+  .heroActions {
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+  
+  .testimonial {
+    flex-direction: column;
+    align-items: center;
+  }
+  
+  .visualBox {
+    height: 350px;
+  }
+  
+  .logosSection {
+    padding: 2rem 1.5rem;
+  }
+  
+  .logoGroup {
+    gap: 2rem;
+  }
+  
+  .valueProp {
+    padding: 4rem 1rem;
+  }
+  
+  .valueHeadline {
+    font-size: 2.5rem;
+  }
+  
+  .featureCard {
+    padding: 2rem;
+    min-height: 350px;
+  }
+  
+  .featureTitleLight, .featureTitleDark {
+    font-size: 1.8rem;
+  }
+  
+  .checkItem:nth-child(2), .checkItem:nth-child(3) {
+    margin-left: 0;
+  }
+  
+  .footer {
+    padding: 4rem 2rem 2rem;
+  }
+  
+  .footerTop {
+    flex-direction: column;
+    gap: 3rem;
+  }
+  
+  .footerColumns {
+    flex-direction: column;
+    gap: 2.5rem;
+  }
+  
+  .footerBottom {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1rem;
+  }
+}

@@ -78,10 +78,14 @@ def _retrieve_context(query: str, exclude_meeting_id: str) -> Optional[dict]:
     if col.count() == 0:
         return None
 
+    where_clause = None
+    if col.count() > 1 and exclude_meeting_id:
+        where_clause = {"meeting_id": {"$ne": exclude_meeting_id}}
+
     results = col.query(
         query_texts=[query],
-        n_results=min(3, col.count()),
-        where={"meeting_id": {"$ne": exclude_meeting_id}} if col.count() > 1 else None,
+        n_results=min(5, col.count()),
+        where=where_clause,
     )
     return results if results["documents"][0] else None
 

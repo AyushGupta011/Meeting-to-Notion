@@ -171,3 +171,9 @@
   margin-bottom: 1rem;
   width: 100%;
 }
+
+@media (max-width: 768px) {
+  .mainContent {
+    padding: 1.5rem;
+  }
+}

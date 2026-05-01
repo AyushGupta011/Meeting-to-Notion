@@ -10,4 +10,12 @@
   background-color: var(--background);
   overflow-y: auto;
   position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+@media (max-width: 768px) {
+  .dashboardContainer {
+    flex-direction: column;
+  }
 }

@@ -217,7 +217,32 @@
 }
 
 @media (max-width: 768px) {
+  .header {
+    padding: 1rem 1.5rem;
+  }
+  
+  .tabsContainer {
+    padding: 0 1.5rem;
+    overflow-x: auto;
+    white-space: nowrap;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  
+  .tabsContainer::-webkit-scrollbar {
+    display: none;
+  }
+  
+  .content {
+    padding: 1.5rem;
+  }
+
   .pricingGrid {
     grid-template-columns: 1fr;
+    gap: 1.5rem;
+  }
+  
+  .planCard {
+    padding: 1.5rem;
   }
 }

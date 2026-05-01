@@ -356,12 +356,78 @@ def _oauth_success_html(title: str, message: str, redirect_url: str) -> str:
         <html>
             <head>
                 <title>{title}</title>
+                <style>
+                    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap');
+                    body {{
+                        font-family: 'Inter', sans-serif;
+                        display: flex;
+                        align-items: center;
+                        justify-content: center;
+                        height: 100vh;
+                        margin: 0;
+                        background-color: #f8fafc;
+                        background-image: radial-gradient(circle at 50% 0%, #e0e7ff 0%, transparent 70%);
+                        color: #1e293b;
+                    }}
+                    .card {{
+                        text-align: center;
+                        background: rgba(255, 255, 255, 0.9);
+                        padding: 48px 40px;
+                        border-radius: 24px;
+                        box-shadow: 0 20px 40px rgba(0,0,0,0.04), 0 1px 3px rgba(0,0,0,0.05);
+                        max-width: 480px;
+                        border: 1px solid rgba(255, 255, 255, 0.5);
+                        backdrop-filter: blur(10px);
+                    }}
+                    .icon {{
+                        width: 64px;
+                        height: 64px;
+                        background-color: #dcfce7;
+                        color: #22c55e;
+                        border-radius: 50%;
+                        display: flex;
+                        align-items: center;
+                        justify-content: center;
+                        font-size: 32px;
+                        margin: 0 auto 24px;
+                    }}
+                    h2 {{
+                        margin: 0 0 16px;
+                        color: #0f172a;
+                        font-weight: 700;
+                        font-size: 1.75rem;
+                        letter-spacing: -0.02em;
+                    }}
+                    p {{
+                        color: #64748b;
+                        margin: 0 0 32px;
+                        font-size: 1.05rem;
+                        line-height: 1.6;
+                    }}
+                    a {{
+                        display: inline-block;
+                        padding: 14px 28px;
+                        background-color: #2155ff;
+                        color: white;
+                        text-decoration: none;
+                        border-radius: 12px;
+                        font-weight: 600;
+                        font-size: 1rem;
+                        transition: background-color 0.2s, transform 0.1s;
+                        box-shadow: 0 4px 12px rgba(33, 85, 255, 0.2);
+                    }}
+                    a:hover {{
+                        background-color: #1a44cc;
+                        transform: translateY(-1px);
+                    }}
+                </style>
             </head>
-            <body style="font-family: sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; background-color: #121212; color: #ffffff;">
-                <div style="text-align: center; background: #1e1e1e; padding: 40px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.5); max-width: 520px;">
-                    <h2 style="margin-top: 0; color: #4cd137;">{title}</h2>
-                    <p style="color: #aaaaaa; margin-bottom: 24px;">{message}</p>
-                    <a href="{redirect_url}" style="display: inline-block; padding: 12px 24px; background: #6c5ce7; color: white; text-decoration: none; border-radius: 8px; font-weight: bold; margin-top: 10px;">Return to Extension</a>
+            <body>
+                <div class="card">
+                    <div class="icon">✓</div>
+                    <h2>{title}</h2>
+                    <p>{message}</p>
+                    <a href="{redirect_url}">Return to Extension</a>
                 </div>
             </body>
         </html>
@@ -1504,6 +1570,57 @@ async def upload_recording_from_extension(
         "status": "queued",
         "message": "Extension recording uploaded. Processing started.",
     }
+
+
+# AI Chat Endpoint
+
+class ChatRequestPayload(BaseModel):
+    message: str
+    history: list = []
+
+@app.post("/api/chat", tags=["ai"])
+async def ai_chat(payload: ChatRequestPayload, authorization: Optional[str] = Header(default=None, alias="Authorization")):
+    """Chat with the AI about past meetings."""
+    user = await _get_current_user_from_bearer(authorization)
+    message = payload.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Message is required")
+    
+    from src.agents.memory_agent import _retrieve_context, _format_context
+    from src.agents.extraction_agent import _llm_call
+    import asyncio
+    
+    # Retrieve context
+    loop = asyncio.get_event_loop()
+    results = await loop.run_in_executor(None, _retrieve_context, message, "")
+    
+    context = ""
+    if results:
+        context = _format_context(results)
+        
+    history = payload.history
+    history_str = "\n".join([f"{m.get('role', 'user')}: {m.get('content', '')}" for m in history[-5:]])
+    
+    system_prompt = f"""You are Yukt AI, a helpful meeting assistant. 
+You answer questions about the user's past meetings based on the provided context.
+If the answer is not in the context, answer to the best of your ability but mention it's not in the meeting notes.
+Keep your answers concise, structured, and helpful. Do not use overly complex formatting unless necessary.
+
+CONTEXT FROM PAST MEETINGS:
+{context}
+"""
+    
+    user_prompt = f"""Chat History:
+{history_str}
+
+User: {message}"""
+    
+    try:
+        reply = await _llm_call(system_prompt, user_prompt, max_tokens=1000)
+        return {"reply": reply, "context_used": bool(context)}
+    except Exception as e:
+        logger.error("api.chat_failed", error=str(e))
+        raise HTTPException(status_code=500, detail="Failed to generate AI response")
 
 
 #Simulate Zoom webhook (for testing)

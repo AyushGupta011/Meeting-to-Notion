@@ -332,3 +332,47 @@
   cursor: not-allowed;
   transform: none;
 }
+
+/* Responsive Styles */
+@media (max-width: 768px) {
+  .header {
+    padding: 1rem 1.5rem;
+  }
+  
+  .tabsContainer {
+    padding: 0 1.5rem;
+    overflow-x: auto;
+    white-space: nowrap;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none; /* Firefox */
+  }
+  
+  .tabsContainer::-webkit-scrollbar {
+    display: none; /* Chrome/Safari */
+  }
+  
+  .content {
+    padding: 1.5rem;
+  }
+  
+  .integrationCard {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1rem;
+  }
+  
+  .notionCard {
+    padding: 1.25rem !important;
+  }
+  
+  .actions {
+    width: 100%;
+    flex-direction: row;
+    gap: 0.5rem;
+  }
+  
+  .addBtn, .configureBtn, .upgradeBtn, .demoBtn {
+    flex: 1;
+    text-align: center;
+  }
+}
