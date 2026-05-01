@@ -31,7 +31,7 @@ export default function ChatPage() {
     setIsLoading(true);
 
     try {
-      const token = localStorage.getItem("token");
+      const token = localStorage.getItem("auth_token") || localStorage.getItem("yukt_auth_token");
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
