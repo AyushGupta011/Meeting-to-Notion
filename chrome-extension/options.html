@@ -12,7 +12,7 @@
         <button id="back-btn" class="icon-btn" type="button" aria-label="Back">&#8592;</button>
         <div class="settings-brand">
           <img class="brand-avatar" src="assets/yukt-logo-cropped.png" alt="Yukt.ai logo" />
-          <div class="brand-title">yukt</div>
+          <div class="brand-title">Yukt.ai</div>
         </div>
       </header>
 
@@ -55,24 +55,22 @@
           <span>Notion account</span>
           <button id="connect-notion-btn" class="google-btn" type="button">Connect</button>
         </div>
-        <details>
-           <summary style="font-size:12px; color:var(--muted); margin-top:4px; font-weight:normal; cursor:pointer;">Notion Settings</summary>
-           <div style="margin-top:8px;">
-             <div id="notion-db-selector" style="margin-top:10px; display:none;">
-               <p style="font-size:12px; color:var(--muted); margin-bottom:6px;">Select where to save your meeting notes:</p>
-               <label for="notion-meetings-db-select" style="margin-top:6px;">Meetings Database</label>
-               <select id="notion-meetings-db-select" style="width:100%; padding:6px; border-radius:4px; border:1px solid #ccc;">
-                 <option value="">Loading databases...</option>
-               </select>
-               
-               <label for="notion-tasks-db-select" style="margin-top:6px;">Tasks Database</label>
-               <select id="notion-tasks-db-select" style="width:100%; padding:6px; border-radius:4px; border:1px solid #ccc;">
-                 <option value="">Loading databases...</option>
-               </select>
-               
-               <button id="save-notion-dbs-btn" style="margin-top:8px; padding:6px 12px; background:#007AFF; color:white; border:none; border-radius:4px; cursor:pointer;" type="button">Save Database Selection</button>
-             </div>
-           </div>
+        <details class="notion-details">
+          <summary class="notion-summary">Notion Settings</summary>
+          <div id="notion-db-selector" class="notion-db-selector hidden-inline">
+            <p class="notion-hint">Select where to save your meeting notes:</p>
+            <label for="notion-meetings-db-select">Meetings Database</label>
+            <select id="notion-meetings-db-select">
+              <option value="">Loading databases...</option>
+            </select>
+
+            <label for="notion-tasks-db-select">Tasks Database</label>
+            <select id="notion-tasks-db-select">
+              <option value="">Loading databases...</option>
+            </select>
+
+            <button id="save-notion-dbs-btn" class="save-dbs-btn" type="button">Save Database Selection</button>
+          </div>
         </details>
         <div class="integration-item">
           <span>Google Meet / Calendar</span>

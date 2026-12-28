@@ -67,7 +67,10 @@ from src.app_queue.event_consumer import (
     start_event_consumer,
 )
 from src.app_queue.redis_manager import get_redis
-from src.transcription.pipeline import upload_audio_to_assemblyai
+from src.transcription.pipeline import (
+    upload_audio_to_assemblyai,
+    upload_audio_to_gemini_files,
+)
 from src.utils.logger import get_logger, setup_logging
 
 setup_logging()
@@ -2111,19 +2114,44 @@ async def _enqueue_uploaded_recording(
     normalized_template = normalize_template_id(template)
 
     assemblyai_audio_url: Optional[str] = None
-    if settings.assemblyai_api_key and total_bytes <= _ASSEMBLYAI_PREUPLOAD_MAX_BYTES:
-        try:
-            assemblyai_audio_url = await upload_audio_to_assemblyai(
-                file_path,
-                timeout_seconds=25.0,
-            )
-            logger.info("ingestion.assemblyai_preupload_ok", meeting_id=mid, bytes=total_bytes)
-        except Exception as exc:
-            logger.warning(
-                "ingestion.assemblyai_preupload_failed",
-                meeting_id=mid,
-                error=str(exc),
-            )
+    gemini_file_uri: Optional[str] = None
+    gemini_file_mime_type: Optional[str] = None
+    provider_pref = str(settings.transcription_provider or "auto").strip().lower()
+
+    if total_bytes <= _ASSEMBLYAI_PREUPLOAD_MAX_BYTES:
+        if provider_pref == "gemini" and settings.gemini_api_key:
+            try:
+                gemini_file_uri, gemini_file_mime_type = await upload_audio_to_gemini_files(
+                    file_path,
+                    timeout_seconds=25.0,
+                )
+                logger.info("ingestion.gemini_preupload_ok", meeting_id=mid, bytes=total_bytes)
+            except Exception as exc:
+                logger.warning("ingestion.gemini_preupload_failed", meeting_id=mid, error=str(exc))
+
+        if not gemini_file_uri and settings.assemblyai_api_key:
+            try:
+                assemblyai_audio_url = await upload_audio_to_assemblyai(
+                    file_path,
+                    timeout_seconds=25.0,
+                )
+                logger.info("ingestion.assemblyai_preupload_ok", meeting_id=mid, bytes=total_bytes)
+            except Exception as exc:
+                logger.warning(
+                    "ingestion.assemblyai_preupload_failed",
+                    meeting_id=mid,
+                    error=str(exc),
+                )
+
+        if not assemblyai_audio_url and not gemini_file_uri and settings.gemini_api_key:
+            try:
+                gemini_file_uri, gemini_file_mime_type = await upload_audio_to_gemini_files(
+                    file_path,
+                    timeout_seconds=25.0,
+                )
+                logger.info("ingestion.gemini_preupload_ok", meeting_id=mid, bytes=total_bytes)
+            except Exception as exc:
+                logger.warning("ingestion.gemini_preupload_failed", meeting_id=mid, error=str(exc))
 
     # Persist initial row BEFORE publishing so worker status updates always find it.
     await _persist_initial_meeting_job(
@@ -2144,6 +2172,10 @@ async def _enqueue_uploaded_recording(
     }
     if assemblyai_audio_url:
         fallback_payload["assemblyai_audio_url"] = assemblyai_audio_url
+    if gemini_file_uri:
+        fallback_payload["gemini_file_uri"] = gemini_file_uri
+    if gemini_file_mime_type:
+        fallback_payload["gemini_file_mime_type"] = gemini_file_mime_type
     if host_email:
         fallback_payload["host_email"] = host_email
     if client_credentials:
@@ -2159,6 +2191,8 @@ async def _enqueue_uploaded_recording(
                 host_email=host_email,
                 template=normalized_template,
                 assemblyai_audio_url=assemblyai_audio_url,
+                gemini_file_uri=gemini_file_uri,
+                gemini_file_mime_type=gemini_file_mime_type,
             )
             return mid
         except Exception as exc:

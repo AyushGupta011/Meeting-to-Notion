@@ -63,7 +63,11 @@ services:
       - key: OPENAI_API_KEY
         sync: false
 
-      # Transcription
+      # Transcription (auto | gemini | assemblyai | openai)
+      - key: TRANSCRIPTION_PROVIDER
+        value: auto
+      - key: GEMINI_TRANSCRIBE_MODEL
+        value: gemini-transcribe-1
       - key: DEEPGRAM_API_KEY
         sync: false
       - key: DEEPGRAM_MODEL

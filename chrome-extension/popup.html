@@ -14,7 +14,7 @@
         </button>
         <div class="brand-inline">
           <img class="brand-mark" src="assets/yukt-logo-cropped.png" alt="Yukt.ai logo" />
-          <span class="brand-name" style="color: #4e5dfb; font-weight: bold;">Yukt</span>
+          <span class="brand-name">Yukt.ai</span>
         </div>
         <button id="open-options" class="icon-btn" type="button" aria-label="Settings">
           &#9881;
@@ -59,7 +59,17 @@
               <span class="slider"></span>
             </label>
           </div>
-          <p class="option-note">Microphone is optional when browser tab audio is enough.</p>
+          <p id="mic-note" class="option-note">Microphone is optional when browser tab audio is enough.</p>
+          <div class="template-row">
+            <label class="template-label" for="template-select">Summary template</label>
+            <select id="template-select" class="template-select">
+              <option value="general">Executive Brief</option>
+              <option value="lecture">Lecture Outline</option>
+              <option value="interview">User Interview</option>
+              <option value="standup">Sprint Standup</option>
+              <option value="sales">Sales (BANT/MEDDIC)</option>
+            </select>
+          </div>
         </section>
 
         <div class="actions">

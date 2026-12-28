@@ -43,10 +43,12 @@ class Settings(BaseSettings):
     google_drive_polling_interval: int = Field(60, alias="GOOGLE_DRIVE_POLLING_INTERVAL")
 
     #Transcription
+    transcription_provider: str = Field("auto", alias="TRANSCRIPTION_PROVIDER")
     deepgram_api_key: str = Field("", alias="DEEPGRAM_API_KEY")
     deepgram_model: str = Field("nova-2", alias="DEEPGRAM_MODEL")
     transcription_language: str = Field("multi", alias="TRANSCRIPTION_LANGUAGE")
     assemblyai_api_key: str = Field("", alias="ASSEMBLYAI_API_KEY")
+    gemini_transcribe_model: str = Field("gemini-transcribe-1", alias="GEMINI_TRANSCRIBE_MODEL")
 
     #Notion
     notion_api_key: str = Field("", alias="NOTION_API_KEY")

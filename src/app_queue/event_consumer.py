@@ -276,6 +276,8 @@ async def _on_recording_completed(
         "client_credentials": payload.get("client_credentials", existing_state.get("client_credentials", {})),
         "audio_file_path": payload.get("audio_file_path"),
         "assemblyai_audio_url": payload.get("assemblyai_audio_url"),
+        "gemini_file_uri": payload.get("gemini_file_uri"),
+        "gemini_file_mime_type": payload.get("gemini_file_mime_type"),
         "recording_url": payload.get("transcript_url") or payload.get("audio_url"),
         "start_time": _parse_dt(payload.get("start_time")) or existing_state.get("start_time"),
         "duration_minutes": (payload.get("duration", 0) or 0) / 60.0 or existing_state.get("duration_minutes", 0),

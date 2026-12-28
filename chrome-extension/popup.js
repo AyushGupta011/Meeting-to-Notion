@@ -5,6 +5,8 @@ const recordingIndicatorEl = document.getElementById("recording-indicator");
 const recordingTextEl = document.getElementById("recording-text");
 const recordingTimerEl = document.getElementById("recording-timer");
 const includeMicToggleEl = document.getElementById("include-mic-toggle");
+const micNoteEl = document.getElementById("mic-note");
+const templateSelectEl = document.getElementById("template-select");
 const closePopupBtn = document.getElementById("close-popup");
 const startBtn = document.getElementById("start-btn");
 const stopBtn = document.getElementById("stop-btn");
@@ -20,6 +22,7 @@ let meetingContext = null;
 let currentState = { status: "idle" };
 let timerInterval = null;
 let includeMicAudio = true;
+let selectedTemplate = "general";
 let hasUploadAuth = false;
 
 function formatDurationSeconds(totalSeconds) {
@@ -90,14 +93,32 @@ function updateRecordingIndicator(state) {
 }
 
 async function loadCapturePrefs() {
-  const result = await chrome.storage.sync.get({ includeMicAudio: true });
+  const result = await chrome.storage.sync.get({
+    includeMicAudio: true,
+    selectedTemplate: "general",
+  });
   includeMicAudio = Boolean(result.includeMicAudio);
   includeMicToggleEl.checked = includeMicAudio;
+  selectedTemplate = String(result.selectedTemplate || "general");
+  if (templateSelectEl) {
+    templateSelectEl.value = selectedTemplate;
+  }
 }
 
 async function saveCapturePrefs() {
   includeMicAudio = includeMicToggleEl.checked;
-  await chrome.storage.sync.set({ includeMicAudio });
+  const platform = getPlatformFromUrl(activeTab?.url || "");
+  if (platform !== "youtube") {
+    await chrome.storage.sync.set({ includeMicAudio });
+  }
+}
+
+async function saveTemplatePref() {
+  selectedTemplate = String(templateSelectEl?.value || "general");
+  const platform = getPlatformFromUrl(activeTab?.url || "");
+  if (platform !== "youtube") {
+    await chrome.storage.sync.set({ selectedTemplate });
+  }
 }
 
 function getPlatformFromUrl(url) {
@@ -209,6 +230,19 @@ async function initPopup() {
   const inMeeting = meetingContext?.inMeeting ? "meeting detected" : "tab ready";
   contextEl.textContent = `${platform} | ${inMeeting}`;
 
+  // On YouTube tabs, default mic OFF (cleaner tab-only audio) and template to Lecture Outline.
+  if (platform === "youtube") {
+    includeMicAudio = false;
+    includeMicToggleEl.checked = false;
+    if (micNoteEl) {
+      micNoteEl.textContent = "Auto-turned off for YouTube to keep tab audio clean.";
+    }
+    selectedTemplate = "lecture";
+    if (templateSelectEl) {
+      templateSelectEl.value = "lecture";
+    }
+  }
+
   const state = await getBackgroundState();
   setStatusText(state);
 }
@@ -230,6 +264,8 @@ startBtn.addEventListener("click", async () => {
     tabId: activeTab.id,
     title: (meetingContext?.title || activeTab.title || "Meeting recording").trim(),
     sourceUrl: activeTab.url || "",
+    includeMicAudio: Boolean(includeMicToggleEl.checked),
+    template: String(templateSelectEl?.value || selectedTemplate || "general"),
   };
 
   const response = await chrome.runtime.sendMessage({
@@ -275,6 +311,12 @@ if (signupBtn) {
 includeMicToggleEl.addEventListener("change", () => {
   saveCapturePrefs().catch((err) => {
     statusEl.textContent = `Status: error | ${err?.message || "Could not save preferences"}`;
+  });
+});
+
+templateSelectEl?.addEventListener("change", () => {
+  saveTemplatePref().catch((err) => {
+    statusEl.textContent = `Status: error | ${err?.message || "Could not save template"}`;
   });
 });
 

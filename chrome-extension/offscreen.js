@@ -124,12 +124,13 @@ async function safeSendEvent(payload) {
   console.error(`Failed to send event after ${maxRetries} attempts:`, payload.event, lastError);
 }
 
-async function uploadBlob({ blob, apiBaseUrl, extensionKey, authToken, title, sourceUrl, meetingId, notionAccessToken, notionMeetingsDbId, notionTasksDbId }) {
+async function uploadBlob({ blob, apiBaseUrl, extensionKey, authToken, title, sourceUrl, meetingId, template, notionAccessToken, notionMeetingsDbId, notionTasksDbId }) {
   const form = new FormData();
   form.append("file", blob, `${meetingId}.webm`);
   form.append("title", title || "Meeting recording");
   form.append("meeting_id", meetingId);
   form.append("source_url", sourceUrl || "");
+  form.append("template", template || "general");
 
   const headers = {};
   if (extensionKey) {
@@ -317,6 +318,7 @@ async function startOffscreenRecording(payload) {
         title: payload.title,
         sourceUrl: payload.sourceUrl,
         meetingId: payload.meetingId,
+        template: payload.template || "general",
         notionAccessToken: payload.notionAccessToken,
         notionMeetingsDbId: payload.notionMeetingsDbId,
         notionTasksDbId: payload.notionTasksDbId,

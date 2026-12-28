@@ -82,15 +82,15 @@ async function getSettings() {
 
 function getBadgeColor(status) {
   if (status === "recording") {
-    return "#d93025";
+    return "#b91c1c";
   }
   if (status === "uploading") {
-    return "#1a73e8";
+    return "#1d63b8";
   }
   if (status === "error") {
-    return "#5f6368";
+    return "#64748b";
   }
-  return "#188038";
+  return "#0f766e";
 }
 
 async function refreshBadge() {
@@ -138,7 +138,7 @@ async function setState(nextStatus, error = null) {
   await notifyPopup();
 }
 
-async function startRecording({ tabId, title, sourceUrl }) {
+async function startRecording({ tabId, title, sourceUrl, includeMicAudio, template }) {
   if (state.status === "recording" || state.status === "uploading") {
     throw new Error("A recording is already active.");
   }
@@ -150,6 +150,9 @@ async function startRecording({ tabId, title, sourceUrl }) {
   state.startedAt = new Date().toISOString();
 
   const settings = await getSettings();
+  const effectiveIncludeMic =
+    typeof includeMicAudio === "boolean" ? includeMicAudio : settings.includeMicAudio;
+  const effectiveTemplate = String(template || "general");
 
   await ensureOffscreenDocument();
 
@@ -168,10 +171,11 @@ async function startRecording({ tabId, title, sourceUrl }) {
       title: state.title,
       sourceUrl: state.sourceUrl,
       meetingId: state.meetingId,
+      template: effectiveTemplate,
       apiBaseUrl: settings.apiBaseUrl,
       extensionKey: settings.extensionKey,
       authToken: settings.authToken,
-      includeMicAudio: settings.includeMicAudio,
+      includeMicAudio: effectiveIncludeMic,
       preferredMicDeviceId: settings.preferredMicDeviceId,
       notionAccessToken: settings.notionAccessToken,
       notionMeetingsDbId: settings.notionMeetingsDbId,

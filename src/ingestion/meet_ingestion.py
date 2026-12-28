@@ -315,6 +315,8 @@ async def ingest_manual_upload(
     host_email: Optional[str] = None,
     template: str = "general",
     assemblyai_audio_url: Optional[str] = None,
+    gemini_file_uri: Optional[str] = None,
+    gemini_file_mime_type: Optional[str] = None,
 ) -> tuple[str, dict]:
     import uuid
     mid = meeting_id or f"manual_{uuid.uuid4().hex[:8]}"
@@ -327,6 +329,10 @@ async def ingest_manual_upload(
     }
     if assemblyai_audio_url:
         payload["assemblyai_audio_url"] = assemblyai_audio_url
+    if gemini_file_uri:
+        payload["gemini_file_uri"] = gemini_file_uri
+    if gemini_file_mime_type:
+        payload["gemini_file_mime_type"] = gemini_file_mime_type
     if host_email:
         payload["host_email"] = host_email
     if client_credentials:
@@ -343,5 +349,6 @@ async def ingest_manual_upload(
         meeting_id=mid,
         file=file_path,
         has_preuploaded_url=bool(assemblyai_audio_url),
+        has_gemini_uri=bool(gemini_file_uri),
     )
     return mid, payload

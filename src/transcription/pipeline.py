@@ -44,6 +44,204 @@ def _is_retryable_transcription_error(exc: BaseException) -> bool:
     return not any(marker in msg for marker in permanent_markers)
 
 
+def _guess_audio_mime_type(audio_path: str) -> str:
+    ext = Path(audio_path).suffix.lower()
+    mapping = {
+        ".webm": "audio/webm",
+        ".mp3": "audio/mp3",
+        ".mpeg": "audio/mpeg",
+        ".mp4": "audio/m4a",
+        ".m4a": "audio/m4a",
+        ".wav": "audio/wav",
+        ".ogg": "audio/ogg",
+        ".opus": "audio/opus",
+        ".flac": "audio/flac",
+        ".aac": "audio/aac",
+    }
+    return mapping.get(ext, "audio/webm")
+
+
+def _parse_offset_seconds(value: Optional[str]) -> float:
+    if not value:
+        return 0.0
+    text = str(value).strip().lower()
+    if text.endswith("s"):
+        text = text[:-1]
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        return 0.0
+
+
+async def upload_audio_to_gemini_files(
+    audio_path: str,
+    mime_type: Optional[str] = None,
+    timeout_seconds: float = 30.0,
+) -> tuple[str, str]:
+    """
+    Resumable upload to the Gemini Files API (/upload/v1beta/files).
+    Files are retained for 48 hours and work with gemini-transcribe-1 on v1beta.
+    Returns (file_uri, mime_type).
+    """
+    if not settings.gemini_api_key:
+        raise RuntimeError("GEMINI_API_KEY is not configured")
+
+    path = Path(audio_path)
+    if not path.exists():
+        raise RuntimeError(f"Audio file missing on server: {audio_path}")
+    file_size = path.stat().st_size
+    if file_size <= 0:
+        raise RuntimeError(f"Gemini audio input file is empty: {audio_path}")
+
+    resolved_mime = mime_type or _guess_audio_mime_type(audio_path)
+
+    async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+        start_resp = await client.post(
+            "https://generativelanguage.googleapis.com/upload/v1beta/files",
+            headers={
+                "x-goog-api-key": settings.gemini_api_key,
+                "X-Goog-Upload-Protocol": "resumable",
+                "X-Goog-Upload-Command": "start",
+                "X-Goog-Upload-Header-Content-Length": str(file_size),
+                "X-Goog-Upload-Header-Content-Type": resolved_mime,
+                "Content-Type": "application/json",
+            },
+            json={"file": {"display_name": path.name}},
+        )
+        if start_resp.status_code >= 400:
+            raise RuntimeError(
+                f"Gemini file upload init failed ({start_resp.status_code}): {start_resp.text}"
+            )
+        upload_url = start_resp.headers.get("x-goog-upload-url")
+        if not upload_url:
+            raise RuntimeError("Gemini file upload init succeeded but x-goog-upload-url missing")
+
+        async def read_file(path_obj: Path, chunk_size: int = 5 * 1024 * 1024):
+            import aiofiles
+
+            async with aiofiles.open(path_obj, "rb") as audio_file:
+                while True:
+                    data = await audio_file.read(chunk_size)
+                    if not data:
+                        break
+                    yield data
+
+        upload_resp = await client.post(
+            upload_url,
+            headers={
+                "Content-Length": str(file_size),
+                "X-Goog-Upload-Offset": "0",
+                "X-Goog-Upload-Command": "upload, finalize",
+            },
+            content=read_file(path),
+        )
+        if upload_resp.status_code >= 400:
+            raise RuntimeError(
+                f"Gemini file upload failed ({upload_resp.status_code}): {upload_resp.text}"
+            )
+        file_meta = upload_resp.json().get("file") or {}
+        file_uri = str(file_meta.get("uri") or "").strip()
+        final_mime = str(file_meta.get("mimeType") or resolved_mime).strip()
+        if not file_uri:
+            raise RuntimeError("Gemini file upload succeeded but file URI missing")
+        return file_uri, final_mime
+
+
+def _parse_gemini_transcription_response(
+    response_json: dict,
+) -> tuple[list[TranscriptChunk], Optional[str]]:
+    """
+    Convert a v1beta Interactions response from gemini-transcribe-1 into
+    grouped TranscriptChunk entries (preserving word timestamps & speaker labels).
+    """
+    full_texts: list[str] = []
+    word_annotations: list[dict] = []
+
+    for step in (response_json.get("steps") or []):
+        if step.get("type") not in (None, "model_output"):
+            continue
+        for content in (step.get("content") or []):
+            if content.get("type") == "text" and content.get("text"):
+                full_texts.append(str(content["text"]))
+            for ann in (content.get("annotations") or []):
+                if ann.get("type") == "word_info" and ann.get("text"):
+                    word_annotations.append(ann)
+
+    detected_lang: Optional[str] = None
+    chunks: list[TranscriptChunk] = []
+
+    if word_annotations:
+        buf_words: list[str] = []
+        buf_speaker: Optional[str] = None
+        buf_start = 0.0
+        buf_end = 0.0
+
+        def flush():
+            nonlocal buf_words, buf_speaker, buf_start, buf_end
+            text = " ".join(buf_words).strip()
+            if text:
+                chunks.append(
+                    TranscriptChunk(
+                        speaker=buf_speaker,
+                        text=text,
+                        start_time=buf_start,
+                        end_time=max(buf_end, buf_start),
+                        confidence=1.0,
+                        is_final=True,
+                    )
+                )
+            buf_words = []
+
+        for w in word_annotations:
+            if not detected_lang and w.get("language_code"):
+                detected_lang = str(w["language_code"])
+            speaker_raw = w.get("speaker")
+            speaker = str(speaker_raw).strip() if speaker_raw else None
+            w_start = _parse_offset_seconds(w.get("start_offset"))
+            w_end = _parse_offset_seconds(w.get("end_offset")) or w_start
+            w_text = str(w.get("text") or "").strip()
+            if not w_text:
+                continue
+
+            should_break = False
+            if buf_words:
+                if speaker != buf_speaker:
+                    should_break = True
+                elif (w_end - buf_start) >= 15.0:
+                    should_break = True
+                elif buf_words[-1].endswith((".", "?", "!", "।")) and (w_end - buf_start) >= 6.0:
+                    should_break = True
+            if should_break:
+                flush()
+
+            if not buf_words:
+                buf_speaker = speaker
+                buf_start = w_start
+            buf_end = w_end
+            buf_words.append(w_text)
+
+        flush()
+
+    if not chunks:
+        joined = " ".join(t.strip() for t in full_texts if t.strip()).strip()
+        if joined:
+            chunks.append(
+                TranscriptChunk(
+                    speaker=None,
+                    text=joined,
+                    start_time=0.0,
+                    end_time=0.0,
+                    confidence=1.0,
+                    is_final=True,
+                )
+            )
+
+    if not detected_lang:
+        detected_lang = _infer_language_from_text(" ".join(c.text for c in chunks[:50]))
+
+    return chunks, detected_lang
+
+
 async def upload_audio_to_assemblyai(
     audio_path: str,
     timeout_seconds: float = 30.0,
@@ -214,9 +412,11 @@ class BatchTranscriber:
         audio_path: Optional[str] = None,
         zoom_transcript_url: Optional[str] = None,
         assemblyai_audio_url: Optional[str] = None,
+        gemini_file_uri: Optional[str] = None,
+        gemini_file_mime_type: Optional[str] = None,
     ) -> list[TranscriptChunk]:
         self.last_detected_language = None
-        assemblyai_error: Optional[str] = None
+        provider_errors: list[str] = []
 
         # Priority 1: Zoom's own transcript (free, already processed)
         if zoom_transcript_url:
@@ -231,34 +431,164 @@ class BatchTranscriber:
             except Exception as e:
                 logger.warning("batch.zoom_transcript_failed", error=str(e))
 
-        # Priority 2: AssemblyAI (best speaker diarization; supports durable pre-uploaded URL)
-        if settings.assemblyai_api_key and (assemblyai_audio_url or audio_path):
-            try:
-                return await self._transcribe_assemblyai(
-                    audio_path=audio_path,
-                    preuploaded_audio_url=assemblyai_audio_url,
-                )
-            except Exception as e:
-                assemblyai_error = _error_text(e)
-                logger.warning("batch.assemblyai_failed", error=assemblyai_error)
+        pref = str(settings.transcription_provider or "auto").strip().lower()
+        if pref == "gemini":
+            order = ["gemini", "assemblyai", "openai"]
+        elif pref == "assemblyai":
+            order = ["assemblyai", "gemini", "openai"]
+        elif pref == "openai":
+            order = ["openai", "assemblyai", "gemini"]
+        else:
+            # auto: prefer pre-uploaded durable provider if available, else AssemblyAI -> Gemini -> OpenAI
+            if gemini_file_uri and not assemblyai_audio_url:
+                order = ["gemini", "assemblyai", "openai"]
+            else:
+                order = ["assemblyai", "gemini", "openai"]
 
-        # Priority 3: OpenAI Whisper API (requires local file on disk)
         has_local_file = bool(audio_path and Path(audio_path).exists())
-        if not settings.openai_api_key:
-            detail = (
-                f"AssemblyAI failed: {assemblyai_error}"
-                if assemblyai_error
-                else "No transcription backend available (set ASSEMBLYAI_API_KEY or OPENAI_API_KEY)."
+
+        for backend in order:
+            if backend == "assemblyai" and settings.assemblyai_api_key and (assemblyai_audio_url or has_local_file):
+                try:
+                    return await self._transcribe_assemblyai(
+                        audio_path=audio_path,
+                        preuploaded_audio_url=assemblyai_audio_url,
+                    )
+                except Exception as e:
+                    err = _error_text(e)
+                    provider_errors.append(f"AssemblyAI: {err}")
+                    logger.warning("batch.assemblyai_failed", error=err)
+
+            elif backend == "gemini" and settings.gemini_api_key and (gemini_file_uri or has_local_file):
+                try:
+                    return await self._transcribe_gemini(
+                        audio_path=audio_path,
+                        preuploaded_file_uri=gemini_file_uri,
+                        preuploaded_mime_type=gemini_file_mime_type,
+                    )
+                except Exception as e:
+                    err = _error_text(e)
+                    provider_errors.append(f"Gemini: {err}")
+                    logger.warning("batch.gemini_failed", error=err)
+
+            elif backend == "openai" and settings.openai_api_key and has_local_file:
+                try:
+                    return await self._transcribe_openai_whisper(audio_path)
+                except Exception as e:
+                    err = _error_text(e)
+                    provider_errors.append(f"OpenAI Whisper: {err}")
+                    logger.warning("batch.openai_whisper_failed", error=err)
+
+        if provider_errors:
+            raise RuntimeError(" | ".join(provider_errors))
+        if not has_local_file and not assemblyai_audio_url and not gemini_file_uri:
+            raise RuntimeError(
+                f"Audio file missing on server (ephemeral storage may have reset): {audio_path}"
             )
-            raise RuntimeError(detail)
-        if not has_local_file:
-            detail = (
-                f"AssemblyAI failed: {assemblyai_error}; local file missing for Whisper fallback: {audio_path}"
-                if assemblyai_error
-                else f"Audio file missing on server (ephemeral storage may have reset): {audio_path}"
+        raise RuntimeError(
+            "No transcription backend available (set ASSEMBLYAI_API_KEY, GEMINI_API_KEY, or OPENAI_API_KEY)."
+        )
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(min=2, max=30),
+        retry=retry_if_exception(_is_retryable_transcription_error),
+    )
+    async def _transcribe_gemini(
+        self,
+        audio_path: Optional[str] = None,
+        preuploaded_file_uri: Optional[str] = None,
+        preuploaded_mime_type: Optional[str] = None,
+    ) -> list[TranscriptChunk]:
+        """
+        Transcribe pre-recorded audio using Gemini Transcribe 1 (v1beta Interactions API).
+        Supports up to 8 hours per request and 93 languages with native Hindi/Hinglish
+        code-switching and word-level timestamps.
+        """
+        file_uri = str(preuploaded_file_uri or "").strip()
+        mime_type = str(preuploaded_mime_type or "").strip()
+        use_background = False
+
+        if not file_uri:
+            if not audio_path:
+                raise RuntimeError("Audio file missing on server (no audio_path or Gemini file URI)")
+            path = Path(audio_path)
+            if not path.exists():
+                raise RuntimeError(
+                    f"Audio file missing on server (ephemeral storage may have reset): {audio_path}"
+                )
+            file_size = path.stat().st_size
+            if file_size <= 0:
+                raise RuntimeError(f"Gemini audio input file is empty: {audio_path}")
+            use_background = file_size > 10 * 1024 * 1024
+            file_uri, mime_type = await upload_audio_to_gemini_files(
+                audio_path,
+                timeout_seconds=120.0,
             )
-            raise RuntimeError(detail)
-        return await self._transcribe_openai_whisper(audio_path)
+        else:
+            mime_type = mime_type or (_guess_audio_mime_type(audio_path) if audio_path else "audio/webm")
+            use_background = True
+
+        model_name = str(settings.gemini_transcribe_model or "gemini-transcribe-1").strip()
+        headers = {
+            "x-goog-api-key": settings.gemini_api_key,
+            "Content-Type": "application/json",
+            "Api-Revision": "2026-05-20",
+        }
+        payload = {
+            "model": model_name,
+            "input": [{"type": "audio", "uri": file_uri, "mime_type": mime_type}],
+            "generation_config": {
+                "transcription_config": {
+                    "mode": {
+                        "type": "verbatim",
+                        "timestamp_granularities": ["word"],
+                    }
+                }
+            },
+        }
+        if use_background:
+            payload["background"] = True
+
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            create_resp = await client.post(
+                "https://generativelanguage.googleapis.com/v1beta/interactions",
+                headers=headers,
+                json=payload,
+            )
+            if create_resp.status_code >= 400:
+                raise RuntimeError(
+                    f"Gemini Transcribe failed ({create_resp.status_code}): {create_resp.text}"
+                )
+            result_json = create_resp.json()
+
+            if use_background and result_json.get("status") in {"queued", "in_progress"}:
+                interaction_id = str(result_json.get("id") or "").strip()
+                if not interaction_id:
+                    raise RuntimeError("Gemini background transcription missing interaction id")
+                poll_url = f"https://generativelanguage.googleapis.com/v1beta/interactions/{interaction_id}"
+                for _ in range(120):
+                    await asyncio.sleep(3)
+                    poll_resp = await client.get(poll_url, headers=headers)
+                    if poll_resp.status_code >= 400:
+                        raise RuntimeError(
+                            f"Gemini Transcribe poll failed ({poll_resp.status_code}): {poll_resp.text}"
+                        )
+                    result_json = poll_resp.json()
+                    status = result_json.get("status")
+                    if status == "completed":
+                        break
+                    if status in {"failed", "cancelled"}:
+                        raise RuntimeError(
+                            f"Gemini Transcribe {status}: {result_json.get('error', 'unknown error')}"
+                        )
+                else:
+                    raise RuntimeError("Gemini Transcribe timed out")
+
+        chunks, detected_lang = _parse_gemini_transcription_response(result_json)
+        self.last_detected_language = detected_lang
+        logger.info("batch.gemini_transcribe_done", model=model_name, chunks=len(chunks), language=detected_lang)
+        return chunks
 
     @retry(
         stop=stop_after_attempt(3),
@@ -289,7 +619,7 @@ class BatchTranscriber:
         async with httpx.AsyncClient(timeout=120) as client:
             transcript_payload = {
                 "audio_url": audio_url,
-                "speech_models": ["universal-2"],
+                "speech_models": ["assemblyai-stt-3-7", "universal-2"],
                 "speaker_labels": True,
                 "language_detection": True,
                 "punctuate": True,
@@ -300,6 +630,15 @@ class BatchTranscriber:
                 headers=headers,
                 json=transcript_payload,
             )
+            # Fall back cleanly to universal-2 if the account/API rejects assemblyai-stt-3-7
+            if create_resp.status_code == 400 and "speech_model" in create_resp.text.lower():
+                logger.warning("batch.assemblyai_stt37_rejected_falling_back", detail=create_resp.text[:300])
+                fallback_payload = {**transcript_payload, "speech_models": ["universal-2"]}
+                create_resp = await client.post(
+                    "https://api.assemblyai.com/v2/transcript",
+                    headers=headers,
+                    json=fallback_payload,
+                )
             if create_resp.status_code != 200:
                 raise RuntimeError(
                     f"AssemblyAI transcript creation failed ({create_resp.status_code}): {create_resp.text}"

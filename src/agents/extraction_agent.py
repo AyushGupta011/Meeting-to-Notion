@@ -222,6 +222,96 @@ def list_meeting_templates() -> list[dict[str, str]]:
     ]
 
 
+_TRANSCRIPT_DIRECT_LIMIT = 12_000
+_TRANSCRIPT_CHUNK_SIZE = 10_000
+_TRANSCRIPT_MAX_CHUNKS = 12
+
+_CHUNK_DIGEST_SYSTEM = """You condense one segment of a longer meeting or lecture transcript.
+Preserve concrete facts, definitions, formulas, key concepts, decisions, and action items
+(with owners/deadlines if mentioned). Keep the same dominant language as the input.
+Return concise bullet points only — no preamble."""
+
+
+def _split_transcript_chunks(text: str, chunk_size: int = _TRANSCRIPT_CHUNK_SIZE) -> list[str]:
+    cleaned = str(text or "").strip()
+    if len(cleaned) <= chunk_size:
+        return [cleaned] if cleaned else []
+
+    chunks: list[str] = []
+    start = 0
+    length = len(cleaned)
+    while start < length and len(chunks) < _TRANSCRIPT_MAX_CHUNKS:
+        end = min(start + chunk_size, length)
+        if end < length:
+            split_at = cleaned.rfind("\n", start + chunk_size // 2, end)
+            if split_at == -1:
+                split_at = cleaned.rfind(" ", start + chunk_size // 2, end)
+            if split_at != -1:
+                end = split_at
+        piece = cleaned[start:end].strip()
+        if piece:
+            chunks.append(piece)
+        start = end
+    return chunks
+
+
+async def condense_transcript_if_long(state: MeetingState) -> str:
+    """
+    If a transcript fits within the single-pass budget (<=12k chars), return it as-is.
+    For long lectures/meetings (e.g. 1-3h One Shot videos), run a parallel map pass
+    so topics, definitions, and tasks from later sections are not silently truncated.
+    """
+    transcript = str(state.get("raw_transcript") or "").strip()
+    if len(transcript) <= _TRANSCRIPT_DIRECT_LIMIT:
+        return transcript
+
+    chunks = _split_transcript_chunks(transcript)
+    if len(chunks) <= 1:
+        return transcript
+
+    template_id, template_cfg = get_meeting_template(state.get("template"))
+    title = state.get("title", "Unknown")
+    language_hint = state.get("transcript_language", "auto")
+
+    logger.info(
+        "agent.condense_transcript.start",
+        meeting_id=state.get("meeting_id"),
+        chars=len(transcript),
+        chunks=len(chunks),
+    )
+
+    async def summarize_part(idx: int, chunk: str) -> str:
+        user_prompt = (
+            f"Title: {title}\n"
+            f"Template: {template_cfg['label']} ({template_id})\n"
+            f"Language hint: {language_hint}\n"
+            f"Segment {idx + 1} of {len(chunks)}:\n\n{chunk}"
+        )
+        return await _llm_call(_CHUNK_DIGEST_SYSTEM, user_prompt, max_tokens=500)
+
+    results = await asyncio.gather(
+        *(summarize_part(i, c) for i, c in enumerate(chunks)),
+        return_exceptions=True,
+    )
+
+    digests: list[str] = []
+    for i, res in enumerate(results):
+        if isinstance(res, Exception):
+            logger.warning("agent.condense_transcript.chunk_failed", chunk=i + 1, error=str(res))
+            digests.append(f"[Part {i + 1}]\n{chunks[i][:800]}")
+        else:
+            digests.append(f"[Part {i + 1}]\n{res.strip()}")
+
+    combined = "\n\n".join(digests)
+    logger.info(
+        "agent.condense_transcript.done",
+        meeting_id=state.get("meeting_id"),
+        original_chars=len(transcript),
+        condensed_chars=len(combined),
+    )
+    return combined
+
+
 # 1. Summarization Agent
 
 

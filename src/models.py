@@ -115,6 +115,8 @@ class MeetingState(TypedDict, total=False):
     recording_url: Optional[str]        # Zoom cloud / Drive URL
     audio_file_path: Optional[str]      # local path after download
     assemblyai_audio_url: Optional[str] # durable pre-uploaded AssemblyAI URL
+    gemini_file_uri: Optional[str]      # durable pre-uploaded Gemini Files API URI
+    gemini_file_mime_type: Optional[str]
     raw_transcript: Optional[str]       # full flat text
     transcript_language: Optional[str]  # detected language code (hi/en/auto)
     transcript_chunks: list[TranscriptChunk]

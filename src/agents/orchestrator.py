@@ -12,6 +12,7 @@ from typing import Any, Literal
 from langgraph.graph import END, START, StateGraph
 
 from src.agents.extraction_agent import (
+    condense_transcript_if_long,
     decision_agent,
     formatter_agent,
     normalize_template_id,
@@ -75,6 +76,8 @@ async def transcription_node(state: MeetingState) -> dict:
     meeting_id = state.get("meeting_id", "")
     audio_path = state.get("audio_file_path")
     assemblyai_audio_url = state.get("assemblyai_audio_url")
+    gemini_file_uri = state.get("gemini_file_uri")
+    gemini_file_mime_type = state.get("gemini_file_mime_type")
     zoom_transcript_url = state.get("recording_url")  # repurposed field
     live_chunks = state.get("live_chunks_buffer") or []
     errors = list(state.get("errors") or [])
@@ -85,16 +88,19 @@ async def transcription_node(state: MeetingState) -> dict:
         meeting_id=meeting_id,
         has_audio=bool(audio_path),
         has_preuploaded_url=bool(assemblyai_audio_url),
+        has_gemini_uri=bool(gemini_file_uri),
         live_chunks=len(live_chunks),
     )
 
     batch_chunks = []
-    if audio_path or assemblyai_audio_url or zoom_transcript_url:
+    if audio_path or assemblyai_audio_url or gemini_file_uri or zoom_transcript_url:
         try:
             batch_chunks = await batch_transcriber.transcribe(
                 audio_path=audio_path,
                 zoom_transcript_url=zoom_transcript_url,
                 assemblyai_audio_url=assemblyai_audio_url,
+                gemini_file_uri=gemini_file_uri,
+                gemini_file_mime_type=gemini_file_mime_type,
             )
         except Exception as e:
             err_msg = str(e)
@@ -138,10 +144,22 @@ async def parallel_extraction_node(state: MeetingState) -> dict:
     await _update_job_status(meeting_id, MeetingStatus.PROCESSING.value)
     logger.info("node.parallel_extraction.start", meeting_id=meeting_id)
 
+    # Condense long transcripts (>12k chars) once so all three extraction agents
+    # see the full lecture/meeting instead of only the first ~15-20 minutes.
+    extraction_state = state
+    raw_transcript = str(state.get("raw_transcript") or "")
+    if len(raw_transcript) > 12_000:
+        try:
+            condensed = await condense_transcript_if_long(state)
+            if condensed:
+                extraction_state = {**state, "raw_transcript": condensed}
+        except Exception as exc:
+            logger.warning("node.parallel_extraction.condense_failed", meeting_id=meeting_id, error=str(exc))
+
     results = await asyncio.gather(
-        summarization_agent(state),
-        task_extraction_agent(state),
-        decision_agent(state),
+        summarization_agent(extraction_state),
+        task_extraction_agent(extraction_state),
+        decision_agent(extraction_state),
         return_exceptions=True,
     )
 
