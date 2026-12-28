@@ -1,0 +1,144 @@
+.footer {
+  background-color: #082030;
+  color: #f8fafc;
+  padding: 4.5rem 4rem 2rem;
+  position: relative;
+  overflow: hidden;
+  border-top: 3px solid #2dd4bf;
+}
+
+.footerBrandMark {
+  position: absolute;
+  bottom: -35px;
+  left: -15px;
+  font-family: var(--font-display);
+  font-size: clamp(8rem, 22vw, 22rem);
+  font-weight: 800;
+  text-transform: uppercase;
+  color: rgba(94, 234, 212, 0.035);
+  line-height: 0.9;
+  pointer-events: none;
+  user-select: none;
+}
+
+.footerTop {
+  display: flex;
+  justify-content: space-between;
+  gap: 3rem;
+  position: relative;
+  z-index: 2;
+  margin-bottom: 4rem;
+  max-width: 1200px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.footerBrandCol {
+  max-width: 280px;
+}
+
+.footerLogo {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.85rem;
+}
+
+.logoBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 3px;
+}
+
+.logoImg {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.logoTextLight {
+  font-family: var(--font-display);
+  color: #5eead4;
+  font-weight: 800;
+  font-size: 1.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.footerTagline {
+  font-size: 0.9rem;
+  color: rgba(203, 213, 225, 0.78);
+  line-height: 1.55;
+}
+
+.footerColumns {
+  display: flex;
+  gap: 4.5rem;
+  flex-wrap: wrap;
+}
+
+.footerCol {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+.colTitle {
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #5eead4;
+  margin-bottom: 0.2rem;
+}
+
+.footerCol a {
+  color: rgba(226, 232, 240, 0.78);
+  font-size: 0.9rem;
+  transition: color 0.15s ease;
+}
+
+.footerCol a:hover {
+  color: #5eead4;
+}
+
+.footerBottom {
+  display: flex;
+  gap: 2rem;
+  position: relative;
+  z-index: 2;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding-top: 1.75rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(203, 213, 225, 0.68);
+  font-size: 0.84rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.footerBottom a:hover {
+  color: #5eead4;
+}
+
+@media (max-width: 768px) {
+  .footer {
+    padding: 3.5rem 1.5rem 2rem;
+  }
+
+  .footerTop {
+    flex-direction: column;
+    gap: 2.5rem;
+    margin-bottom: 3rem;
+  }
+
+  .footerColumns {
+    gap: 2.5rem;
+  }
+}

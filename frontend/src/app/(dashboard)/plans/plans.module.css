@@ -2,7 +2,8 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: 100%;
+  min-height: 100%;
+  background: #f6f8fc;
 }
 
 .header {
@@ -10,239 +11,335 @@
 }
 
 .pageTitle {
-  font-size: 1.25rem;
-  font-weight: 700;
-  color: var(--foreground);
+  font-family: var(--font-display);
+  font-size: 2.2rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  color: #082030;
+  letter-spacing: 0.02em;
 }
 
 .tabsContainer {
   display: flex;
-  gap: 2rem;
+  gap: 1.75rem;
   padding: 0 2.5rem;
-  border-bottom: 1px solid var(--surface-border);
+  border-bottom: 1px solid #e2e8f0;
 }
 
 .tab {
   padding-bottom: 0.75rem;
-  font-size: 0.9rem;
-  font-weight: 600;
-  color: #64748b;
-  cursor: pointer;
-  transition: color 0.2s;
-  text-decoration: none;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+  transition: color 0.15s ease;
 }
 
 .tab:hover {
-  color: var(--foreground);
+  color: #082030;
 }
 
 .activeTab {
-  color: var(--foreground);
-  border-bottom: 2px solid var(--primary);
+  color: #1d63b8;
+  border-bottom-color: #1d63b8;
 }
 
 .content {
-  padding: 2.5rem;
-  max-width: 900px;
+  padding: 2rem 2.5rem 3.5rem;
+  max-width: 1140px;
 }
 
 .sectionHeading {
-  margin-bottom: 2.5rem;
+  margin-bottom: 1.85rem;
 }
 
 .sectionTitle {
-  font-size: 1.5rem;
-  font-weight: 700;
+  font-family: var(--font-display);
+  font-size: 1.95rem;
+  font-weight: 800;
+  text-transform: uppercase;
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  letter-spacing: -0.02em;
+  gap: 0.55rem;
+  letter-spacing: 0.02em;
+  color: #082030;
 }
 
 .icon {
-  font-size: 1.2rem;
-  margin-top: 3px;
+  color: #1d63b8;
 }
 
 .sectionSubTitle {
-  font-size: 0.95rem;
-  color: #64748b;
-  margin-top: 0.5rem;
+  font-size: 0.94rem;
+  color: var(--muted);
+  margin-top: 0.3rem;
 }
 
-/* Pricing Grid */
+.successBanner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  background: #ccfbf1;
+  color: #0f766e;
+  border: 1px solid #5eead4;
+  border-radius: 12px;
+  padding: 0.78rem 1rem;
+  font-size: 0.87rem;
+  font-weight: 600;
+  margin-bottom: 1.5rem;
+}
+
+.errorBanner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  background: #fee2e2;
+  color: #b91c1c;
+  border: 1px solid #fca5a5;
+  border-radius: 12px;
+  padding: 0.78rem 1rem;
+  font-size: 0.87rem;
+  font-weight: 500;
+  margin-bottom: 1.5rem;
+}
+
+.inlineSignIn {
+  background: #b91c1c;
+  color: #ffffff;
+  padding: 0.32rem 0.85rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
 .pricingGrid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2rem;
-  margin-top: 2rem;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.25rem;
 }
 
 .planCard {
-  background: rgba(255, 255, 255, 0.6);
-  border: 1px solid var(--surface-border);
-  border-radius: 16px;
-  padding: 2rem;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 20px;
+  padding: 1.7rem 1.45rem;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.03);
   position: relative;
-  transition: all 0.3s ease;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.22s ease, border-color 0.2s ease, box-shadow 0.22s ease;
+  animation: planEnter 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.planCard:nth-child(2) { animation-delay: 70ms; }
+.planCard:nth-child(3) { animation-delay: 140ms; }
+.planCard:nth-child(4) { animation-delay: 210ms; }
+
+@keyframes planEnter {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .planCard:hover {
-  box-shadow: 0 8px 30px -4px rgba(0, 0, 0, 0.08);
-  border-color: rgba(79, 70, 229, 0.3);
+  transform: translateY(-5px);
+  border-color: #93c5fd;
+  box-shadow: var(--shadow-md);
 }
 
 .proCard {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.95), rgba(248, 250, 252, 0.8));
-  border: 2px solid var(--primary);
-  box-shadow: 0 8px 30px -4px rgba(79, 70, 229, 0.15);
+  background: linear-gradient(150deg, #082030 0%, #12488e 60%, #0d9488 100%);
+  border: 2px solid #2dd4bf;
+  color: #ffffff;
+  box-shadow: 0 22px 48px -16px rgba(8, 32, 48, 0.45);
+}
+
+.proCard:hover {
+  border-color: #5eead4;
 }
 
 .proBadge {
   position: absolute;
   top: -12px;
-  right: 2rem;
-  background-color: var(--primary);
-  color: white;
-  padding: 0.25rem 1rem;
-  border-radius: 20px;
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
+  right: 1.15rem;
+  padding: 0.25rem 0.78rem;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 
+.proBadgePrimary {
+  background: #5eead4;
+  color: #082030;
+}
+
+.proBadgeAlt {
+  background: #082030;
+  color: #5eead4;
+}
+
 .planName {
-  font-size: 1.25rem;
-  font-weight: 700;
-  margin-bottom: 0.5rem;
+  font-family: var(--font-display);
+  font-size: 1.6rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-bottom: 0.45rem;
+  color: #082030;
+}
+
+.proCard .planName {
+  color: #ffffff;
 }
 
 .planPrice {
-  font-size: 2.5rem;
+  font-family: var(--font-display);
+  font-size: 2rem;
   font-weight: 800;
-  color: var(--foreground);
-  display: flex;
-  align-items: baseline;
-  gap: 0.25rem;
-  margin-bottom: 1rem;
+  color: #082030;
+  letter-spacing: 0.01em;
+  margin-bottom: 0.25rem;
 }
 
-.planPeriod {
-  font-size: 0.9rem;
-  font-weight: 500;
-  color: #64748b;
+.proCard .planPrice {
+  color: #ffffff;
+}
+
+.notesQuota {
+  font-size: 0.76rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #1d63b8;
+  margin-bottom: 0.85rem;
+}
+
+.proCard .notesQuota {
+  color: #5eead4;
 }
 
 .planDesc {
-  font-size: 0.95rem;
+  font-size: 0.86rem;
   color: #475569;
   line-height: 1.5;
-  margin-bottom: 2rem;
-  min-height: 45px;
+  margin-bottom: 1.35rem;
+}
+
+.proCard .planDesc {
+  color: rgba(240, 249, 255, 0.88);
 }
 
 .featuresList {
   list-style: none;
-  padding: 0;
-  margin: 0;
-  margin-bottom: 2.5rem;
-  flex-grow: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin-bottom: 1.65rem;
+  flex: 1;
 }
 
 .featureItem {
   display: flex;
   align-items: flex-start;
-  gap: 0.75rem;
-  margin-bottom: 1rem;
-  font-size: 0.95rem;
-  color: var(--foreground);
-}
-
-.checkIcon {
-  color: #10b981;
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
-.crossIcon {
-  color: #94a3b8;
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
-.featureText {
+  gap: 0.55rem;
+  font-size: 0.84rem;
+  color: #1e293b;
   line-height: 1.4;
 }
 
-.featureMuted {
-  color: #94a3b8;
-  text-decoration: line-through;
+.proCard .featureItem {
+  color: #f8fafc;
+}
+
+.checkIcon {
+  color: #0d9488;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.proCard .checkIcon {
+  color: #5eead4;
 }
 
 .actionBtn {
   width: 100%;
-  padding: 0.85rem;
-  border-radius: 8px;
-  font-weight: 600;
-  font-size: 1rem;
+  padding: 0.72rem 0.9rem;
+  border-radius: 999px;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 1.05rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   text-align: center;
-  cursor: pointer;
-  transition: all 0.2s;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .primaryBtn {
-  background-color: var(--primary);
-  color: white;
-  border: none;
+  background: #5eead4;
+  color: #082030;
+  border: 2px solid #5eead4;
 }
 
-.primaryBtn:hover {
-  background-color: var(--primary-hover);
-  transform: translateY(-1px);
+.primaryBtn:hover:not(:disabled) {
+  background: #ffffff;
+  color: #082030;
+  border-color: #ffffff;
 }
 
 .secondaryBtn {
-  background-color: transparent;
-  color: var(--foreground);
-  border: 1px solid var(--surface-border);
+  background: #ffffff;
+  color: #082030;
+  border: 1.5px solid #cbd5e1;
 }
 
-.secondaryBtn:hover {
-  background-color: rgba(0, 0, 0, 0.03);
-  border-color: rgba(0, 0, 0, 0.1);
+.secondaryBtn:hover:not(:disabled) {
+  background: #082030;
+  border-color: #082030;
+  color: #5eead4;
+}
+
+.actionBtn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@media (max-width: 1120px) {
+  .pricingGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 768px) {
   .header {
-    padding: 1rem 1.5rem;
+    padding: 1.25rem 1.25rem 0.75rem;
   }
-  
+
   .tabsContainer {
-    padding: 0 1.5rem;
+    padding: 0 1.25rem;
     overflow-x: auto;
     white-space: nowrap;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
   }
-  
-  .tabsContainer::-webkit-scrollbar {
-    display: none;
-  }
-  
+
   .content {
-    padding: 1.5rem;
+    padding: 1.5rem 1.25rem 2.5rem;
   }
 
   .pricingGrid {
     grid-template-columns: 1fr;
-    gap: 1.5rem;
-  }
-  
-  .planCard {
-    padding: 1.5rem;
   }
 }

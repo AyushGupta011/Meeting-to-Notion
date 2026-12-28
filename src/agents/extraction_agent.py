@@ -110,6 +110,118 @@ def _extract_json(text: str) -> Any:
 
 
 
+# Meeting Templates (selectable per upload or regeneration)
+
+DEFAULT_TEMPLATE_ID = "general"
+
+MEETING_TEMPLATES: dict[str, dict[str, str]] = {
+    "general": {
+        "id": "general",
+        "label": "Executive Brief",
+        "description": "Balanced TL;DR, outcomes, owners, and key decisions.",
+        "summary_focus": (
+            "Write a balanced executive summary covering main discussion points, "
+            "concrete outcomes, risks, and clear next steps."
+        ),
+        "task_focus": "Extract clear action items with explicit owners and deadlines.",
+        "decision_focus": "Capture strategic, operational, and project decisions agreed upon.",
+    },
+    "sales": {
+        "id": "sales",
+        "label": "Sales (BANT/MEDDIC)",
+        "description": "Discovery signals, budget, authority, timeline, objections, and next steps.",
+        "summary_focus": (
+            "Structure full_summary around BANT/MEDDIC sales qualification: "
+            "Pain Points & Metrics, Budget, Decision Maker/Authority, Buying Timeline, "
+            "Objections/Competitors mentioned, and agreed Next Steps."
+        ),
+        "task_focus": (
+            "Prioritize follow-up emails, proposals, pricing quotes, demos, security reviews, "
+            "and champion/stakeholder introductions with firm dates."
+        ),
+        "decision_focus": (
+            "Focus on go/no-go signals, pricing/tier agreements, pilot scope, "
+            "stakeholder approvals, and timeline commitments."
+        ),
+    },
+    "standup": {
+        "id": "standup",
+        "label": "Sprint Standup",
+        "description": "Progress updates, blockers, dependencies, and today's commitments.",
+        "summary_focus": (
+            "Structure full_summary concisely by: Completed Work, In-Progress/Today's Plan, "
+            "Blockers & Risks, and Cross-team Dependencies."
+        ),
+        "task_focus": (
+            "Focus on unblocking tickets, code reviews, PR merges, bug fixes, and handoffs "
+            "committed for the current sprint/day."
+        ),
+        "decision_focus": (
+            "Capture scope cuts, ticket reprioritizations, release gating calls, "
+            "and technical approach agreements."
+        ),
+    },
+    "interview": {
+        "id": "interview",
+        "label": "User Interview",
+        "description": "User pain points, verbatim insights, feature requests, and themes.",
+        "summary_focus": (
+            "Structure full_summary around: User Context/Workflow, Top Pain Points, "
+            "Notable Quotes or Reactions, Feature Requests, and Opportunity Areas."
+        ),
+        "task_focus": (
+            "Focus on product follow-ups, usability fixes, research synthesis tasks, "
+            "beta invites, and scheduling additional interviews."
+        ),
+        "decision_focus": (
+            "Capture validated/invalidated hypotheses, prioritized UX insights, "
+            "and roadmap/prototype decisions triggered by feedback."
+        ),
+    },
+    "lecture": {
+        "id": "lecture",
+        "label": "Lecture Outline",
+        "description": "Core concepts, structured outline, definitions, and study takeaways.",
+        "summary_focus": (
+            "Structure full_summary as a clean study guide: Core Thesis, Key Concepts & "
+            "Definitions, Examples/Case Studies Covered, and Main Takeaways."
+        ),
+        "task_focus": (
+            "Focus on assignments, readings, exercises, review items, exam topics, "
+            "and follow-up research questions mentioned."
+        ),
+        "decision_focus": (
+            "Capture announced schedule changes, grading rules, topic scope, "
+            "or key conceptual conclusions."
+        ),
+    },
+}
+
+
+def normalize_template_id(template_id: str | None) -> str:
+    """Return a validated template ID, defaulting to 'general'."""
+    key = str(template_id or "").strip().lower()
+    return key if key in MEETING_TEMPLATES else DEFAULT_TEMPLATE_ID
+
+
+def get_meeting_template(template_id: str | None) -> tuple[str, dict[str, str]]:
+    """Return (template_id, template_config) for any input string."""
+    tid = normalize_template_id(template_id)
+    return tid, MEETING_TEMPLATES[tid]
+
+
+def list_meeting_templates() -> list[dict[str, str]]:
+    """Return public template metadata for UI dropdowns."""
+    return [
+        {
+            "id": cfg["id"],
+            "label": cfg["label"],
+            "description": cfg["description"],
+        }
+        for cfg in MEETING_TEMPLATES.values()
+    ]
+
+
 # 1. Summarization Agent
 
 
@@ -147,7 +259,10 @@ async def summarization_agent(state: MeetingState) -> dict:
         if past_context else ""
     )
 
+    template_id, template_cfg = get_meeting_template(state.get("template"))
     user_prompt = f"""Meeting title: {state.get('title', 'Unknown')}
+Template: {template_cfg['label']} ({template_id})
+Template instructions: {template_cfg['summary_focus']}
 Host: {state.get('host', 'Unknown')}
 Participants: {', '.join(p.name for p in (state.get('participants') or []))}
 Duration: {state.get('duration_minutes', 0):.0f} minutes
@@ -220,7 +335,10 @@ async def task_extraction_agent(state: MeetingState) -> dict:
         if recurring_owners else ""
     )
 
+    template_id, template_cfg = get_meeting_template(state.get("template"))
     user_prompt = f"""Meeting: {state.get('title', 'Unknown')}
+Template: {template_cfg['label']} ({template_id})
+Task focus: {template_cfg['task_focus']}
 Date: {state.get('start_time', 'Unknown')}
 Transcript language hint: {state.get('transcript_language', 'auto')}
 {owner_hint}
@@ -282,7 +400,10 @@ async def decision_agent(state: MeetingState) -> dict:
     if not transcript:
         return {"decisions": []}
 
+    template_id, template_cfg = get_meeting_template(state.get("template"))
     user_prompt = f"""Meeting: {state.get('title', 'Unknown')}
+Template: {template_cfg['label']} ({template_id})
+Decision focus: {template_cfg['decision_focus']}
 Transcript language hint: {state.get('transcript_language', 'auto')}
 TRANSCRIPT:
 {transcript[:12000]}"""
@@ -366,6 +487,7 @@ async def formatter_agent(state: MeetingState) -> dict:
             for a in action_items
         ],
         "meeting_id": state.get("meeting_id"),
+        "template": normalize_template_id(state.get("template")),
         "transcript_language": state.get("transcript_language") or "unknown",
         "raw_transcript": state.get("raw_transcript") or "",
         "is_partial": state.get("is_partial", False),

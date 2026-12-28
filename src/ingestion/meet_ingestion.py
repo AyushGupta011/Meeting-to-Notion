@@ -313,6 +313,7 @@ async def ingest_manual_upload(
     meeting_id: Optional[str] = None,
     client_credentials: Optional[dict] = None,
     host_email: Optional[str] = None,
+    template: str = "general",
 ) -> str:
     import uuid
     mid = meeting_id or f"manual_{uuid.uuid4().hex[:8]}"
@@ -322,6 +323,7 @@ async def ingest_manual_upload(
         "source": MeetingSource.MANUAL.value,
         "audio_file_path": file_path,
         "title": title,
+        "template": template or "general",
         "start_time": datetime.utcnow().isoformat(),
     }
     if host_email:

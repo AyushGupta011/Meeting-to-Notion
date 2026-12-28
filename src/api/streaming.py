@@ -6,7 +6,7 @@ from typing import AsyncIterator
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
-from src.queue.event_consumer import _live_sessions
+from src.app_queue.event_consumer import _live_sessions
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)

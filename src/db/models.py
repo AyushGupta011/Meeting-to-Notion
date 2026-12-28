@@ -97,8 +97,15 @@ class MeetingJob(Base):
     # Processing
     status = Column(String(50), default="ingesting")   # ingesting/transcribing/processing/completed/failed
     processing_mode = Column(String(20), default="hybrid")
+    template = Column(String(50), nullable=False, default="general")
     retry_count = Column(Integer, default=0)
     errors = Column(JSON, default=list)
+
+    # Public share settings
+    share_slug = Column(String(64), unique=True, index=True, nullable=True)
+    is_public = Column(Boolean, nullable=False, default=False)
+    share_include_transcript = Column(Boolean, nullable=False, default=False)
+    share_include_tasks = Column(Boolean, nullable=False, default=True)
 
     # Audio / transcript
     audio_file_path = Column(Text)
@@ -108,11 +115,15 @@ class MeetingJob(Base):
     notion_page_id = Column(String(255))
     notion_task_count = Column(Integer, default=0)
 
-    # Extraction results (stored for analytics)
+    # Extraction results (stored for analytics + dashboard detail view)
     action_item_count = Column(Integer, default=0)
     decision_count = Column(Integer, default=0)
     key_topics = Column(JSON, default=list)
     sentiment = Column(String(20))
+    tldr = Column(Text)
+    full_summary = Column(Text)
+    action_items_json = Column(JSON, default=list)
+    decisions_json = Column(JSON, default=list)
 
     # Timestamps
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -128,6 +139,7 @@ class TranscriptRecord(Base):
     meeting_id = Column(String(255), nullable=False, index=True)
     raw_text = Column(Text, nullable=False)
     chunk_count = Column(Integer)
+    chunks_json = Column(JSON, nullable=True)
     transcription_method = Column(String(50))    # assemblyai / whisper / deepgram / zoom_native
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -180,19 +192,43 @@ class AppUser(Base):
 _engine = None
 
 
+def build_asyncpg_ssl(database_url: str):
+    """
+    Choose asyncpg SSL mode automatically across cloud and local Postgres providers.
+    - Disables SSL for explicit sslmode=disable, localhost, or single-label internal
+      hostnames (e.g. docker-compose `postgres`, Render internal `dpg-xxxx-a`).
+    - Enables verified TLS for external hosts (Neon, Supabase, Render external, Railway).
+    """
+    from urllib.parse import urlparse, parse_qs
+
+    raw = str(database_url or "").strip()
+    if not raw:
+        return False
+
+    parsed = urlparse(raw)
+    params = parse_qs(parsed.query)
+    sslmode_vals = [v.lower() for v in params.get("sslmode", [])]
+    if "disable" in sslmode_vals:
+        return False
+
+    host = (parsed.hostname or "").lower()
+    if host in {"", "localhost", "127.0.0.1", "postgres", "db"} or "." not in host:
+        return False
+
+    return ssl.create_default_context()
+
+
 def get_engine():
     global _engine
     if _engine is None:
         normalized_database_url = _normalize_database_url(settings.database_url)
-        
-        # Configure SSL for asyncpg (required for Railway Postgres)
+
         connect_args = {
-            "ssl": ssl.create_default_context(),
+            "ssl": build_asyncpg_ssl(settings.database_url),
             "server_settings": {"application_name": "meeting-agent"},
         }
-        
-        # Use NullPool to avoid connection pooling issues with channel_binding parameter
-        # This creates a new connection for each request, which is acceptable for Railway's scaling
+
+        # Use NullPool to avoid stale pooled connections across serverless/scale-to-zero DBs (e.g. Neon).
         _engine = create_async_engine(
             normalized_database_url,
             echo=not settings.is_production,
@@ -216,6 +252,19 @@ async def init_db() -> None:
         await conn.execute(text("ALTER TABLE app_users ADD COLUMN IF NOT EXISTS notes_period_start_at TIMESTAMP"))
         await conn.execute(text("ALTER TABLE app_users ADD COLUMN IF NOT EXISTS subscription_start_at TIMESTAMP"))
         await conn.execute(text("ALTER TABLE app_users ADD COLUMN IF NOT EXISTS subscription_renewal_at TIMESTAMP"))
+        # Persist rich summary/task/decision payloads for the meetings dashboard.
+        await conn.execute(text("ALTER TABLE meeting_jobs ADD COLUMN IF NOT EXISTS tldr TEXT"))
+        await conn.execute(text("ALTER TABLE meeting_jobs ADD COLUMN IF NOT EXISTS full_summary TEXT"))
+        await conn.execute(text("ALTER TABLE meeting_jobs ADD COLUMN IF NOT EXISTS action_items_json JSON"))
+        await conn.execute(text("ALTER TABLE meeting_jobs ADD COLUMN IF NOT EXISTS decisions_json JSON"))
+        # Meeting templates, public share links, and timestamped chunks for SRT export.
+        await conn.execute(text("ALTER TABLE meeting_jobs ADD COLUMN IF NOT EXISTS template VARCHAR(50) NOT NULL DEFAULT 'general'"))
+        await conn.execute(text("ALTER TABLE meeting_jobs ADD COLUMN IF NOT EXISTS share_slug VARCHAR(64)"))
+        await conn.execute(text("ALTER TABLE meeting_jobs ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT FALSE"))
+        await conn.execute(text("ALTER TABLE meeting_jobs ADD COLUMN IF NOT EXISTS share_include_transcript BOOLEAN NOT NULL DEFAULT FALSE"))
+        await conn.execute(text("ALTER TABLE meeting_jobs ADD COLUMN IF NOT EXISTS share_include_tasks BOOLEAN NOT NULL DEFAULT TRUE"))
+        await conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_meeting_jobs_share_slug ON meeting_jobs (share_slug)"))
+        await conn.execute(text("ALTER TABLE transcripts ADD COLUMN IF NOT EXISTS chunks_json JSON"))
 
 
 async def get_session() -> AsyncSession:

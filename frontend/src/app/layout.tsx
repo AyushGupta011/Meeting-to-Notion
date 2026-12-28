@@ -1,25 +1,21 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
 import "./globals.css";
 
-const inter = Inter({
-  variable: "--font-inter",
-  subsets: ["latin"],
-});
-
 export const metadata: Metadata = {
-  title: "Yukt.ai - AI Meeting & Media Transcripts",
-  description: "Get real-time transcripts and summaries for Google Meet, Zoom, YouTube, podcasts, and any audio on the web. Automate your note-taking directly to Notion.",
+  title: "Yukt.ai — AI Meeting & Media Transcripts",
+  description:
+    "Get real-time transcripts, smart summaries, action items, and cross-meeting AI chat for Google Meet, Zoom, and audio uploads — synced directly to Notion.",
   openGraph: {
-    title: "Yukt.ai - AI Meeting & Media Transcripts",
-    description: "Get real-time transcripts and summaries for Google Meet, Zoom, and YouTube.",
+    title: "Yukt.ai — AI Meeting & Media Transcripts",
+    description:
+      "Turn every Google Meet, Zoom call, and recording into trusted summaries and Notion tasks.",
     type: "website",
   },
   twitter: {
     card: "summary_large_image",
-    title: "Yukt.ai - AI Meeting & Media Transcripts",
-    description: "Automate your note-taking directly to Notion.",
-  }
+    title: "Yukt.ai — AI Meeting & Media Transcripts",
+    description: "Automate meeting notes, decisions, and action items directly to Notion.",
+  },
 };
 
 export default function RootLayout({
@@ -28,7 +24,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={inter.variable}>
+    <html lang="en" data-scroll-behavior="smooth">
       <body>{children}</body>
     </html>
   );

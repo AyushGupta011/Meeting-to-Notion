@@ -79,14 +79,24 @@ class Settings(BaseSettings):
     redis_stream_meeting_events: str = Field("meeting:events", alias="REDIS_STREAM_MEETING_EVENTS")
     redis_stream_transcript_chunks: str = Field("transcript:chunks", alias="REDIS_STREAM_TRANSCRIPT_CHUNKS")
     redis_consumer_group: str = Field("meeting-agents", alias="REDIS_CONSUMER_GROUP")
+    redis_block_ms: int = Field(30000, alias="REDIS_BLOCK_MS")
 
     #Database
     database_url: str = Field("postgresql+asyncpg://user:password@localhost:5432/meeting_agent", alias="DATABASE_URL")
+
+    #Vector Memory (Pinecone integrated inference)
+    pinecone_api_key: str = Field("", alias="PINECONE_API_KEY")
+    pinecone_index_name: str = Field("yukt-meeting-memory", alias="PINECONE_INDEX_NAME")
+    pinecone_namespace: str = Field("meetings", alias="PINECONE_NAMESPACE")
+    pinecone_cloud: str = Field("aws", alias="PINECONE_CLOUD")
+    pinecone_region: str = Field("us-east-1", alias="PINECONE_REGION")
+    pinecone_embed_model: str = Field("llama-text-embed-v2", alias="PINECONE_EMBED_MODEL")
 
     #App
     app_env: str = Field("development", alias="APP_ENV")
     app_host: str = Field("0.0.0.0", alias="APP_HOST")
     app_port: int = Field(8000, alias="APP_PORT")
+    allowed_origins: str = Field("", alias="ALLOWED_ORIGINS")
     log_level: str = Field("INFO", alias="LOG_LEVEL")
     secret_key: str = Field("change-me-in-production", alias="SECRET_KEY")
 

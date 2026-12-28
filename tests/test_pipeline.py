@@ -343,12 +343,12 @@ async def test_notion_output_structure(sample_state):
 async def test_full_pipeline_mocked(sample_state):
     """Run full LangGraph pipeline with mocked Notion writes."""
 
-    with patch("src.agents.memory_agent._get_collection") as mock_col:
-        # Mock ChromaDB
-        mock_col.return_value = MagicMock(
-            count=MagicMock(return_value=0),
-            query=MagicMock(return_value={"documents": [[]], "metadatas": [[]]}),
-            upsert=MagicMock(),
+    with patch("src.agents.memory_agent._get_index") as mock_index:
+        # Mock Pinecone integrated-inference index
+        mock_index.return_value = MagicMock(
+            search=MagicMock(return_value={"result": {"hits": []}}),
+            upsert_records=MagicMock(),
+            delete=MagicMock(),
         )
 
         with patch("src.notion.writer.NotionWriterAgent._api_post") as mock_post, \

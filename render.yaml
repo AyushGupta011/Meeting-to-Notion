@@ -1,0 +1,118 @@
+# Render Blueprint for Yukt.ai Backend (replaces railway.toml).
+#
+# Free-tier tip:
+# - Do NOT attach Render's free Postgres here — it expires after 30 days.
+#   Use Neon Postgres (free, no expiry) as DATABASE_URL.
+# - Use Upstash Redis (free, 500k commands/mo) as REDIS_URL (rediss://...).
+#   REDIS_BLOCK_MS=30000 keeps idle stream polling well within Upstash's free cap.
+# - Deploy `frontend/` separately on Vercel or AWS Amplify and set
+#   NEXT_PUBLIC_API_BASE_URL to your Render service URL.
+
+services:
+  - type: web
+    name: yukt-meeting-agent-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore # change to oregon/frankfurt/ohio to match Neon & Upstash region
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: WEB_CONCURRENCY
+        value: "1"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: REDIS_BLOCK_MS
+        value: "30000"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ALLOWED_ORIGINS
+        sync: false # optional comma-separated custom frontend URLs (e.g. https://yukt.ai)
+
+      # External free databases (set in Render Dashboard)
+      - key: DATABASE_URL
+        sync: false # Neon connection string
+      - key: REDIS_URL
+        sync: false # Upstash rediss:// connection string
+
+      # Pinecone vector memory (integrated inference, Starter free tier)
+      - key: PINECONE_API_KEY
+        sync: false
+      - key: PINECONE_INDEX_NAME
+        value: yukt-meeting-memory
+      - key: PINECONE_NAMESPACE
+        value: meetings
+      - key: PINECONE_CLOUD
+        value: aws
+      - key: PINECONE_REGION
+        value: us-east-1
+      - key: PINECONE_EMBED_MODEL
+        value: llama-text-embed-v2
+
+      # LLM
+      - key: LLM_PROVIDER
+        value: groq
+      - key: LLM_MODEL
+        value: llama-3.3-70b-versatile
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+
+      # Transcription
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: DEEPGRAM_MODEL
+        value: nova-2
+      - key: TRANSCRIPTION_LANGUAGE
+        value: multi
+      - key: ASSEMBLYAI_API_KEY
+        sync: false
+
+      # Google OAuth (update redirect URI in Google Cloud Console to https://<service>.onrender.com/api/auth/google/callback)
+      - key: GOOGLE_OAUTH_CLIENT_ID
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_OAUTH_CALLBACK_URL
+        sync: false
+
+      # Notion OAuth (update redirect URI in Notion integration settings)
+      - key: NOTION_OAUTH_CLIENT_ID
+        sync: false
+      - key: NOTION_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: NOTION_OAUTH_CALLBACK_URL
+        sync: false
+
+      # Optional Chrome extension shared secret
+      - key: EXTENSION_SHARED_SECRET
+        sync: false
+
+      # Zoom webhooks (optional)
+      - key: ZOOM_WEBHOOK_SECRET_TOKEN
+        sync: false
+      - key: ZOOM_ACCOUNT_ID
+        sync: false
+      - key: ZOOM_CLIENT_ID
+        sync: false
+      - key: ZOOM_CLIENT_SECRET
+        sync: false
+
+      # Razorpay billing (optional)
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: RAZORPAY_WEEKLY_PLAN_ID
+        sync: false
+      - key: RAZORPAY_MONTHLY_PLAN_ID
+        sync: false
+      - key: RAZORPAY_YEARLY_PLAN_ID
+        sync: false

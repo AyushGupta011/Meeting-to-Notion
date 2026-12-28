@@ -14,6 +14,8 @@ import asyncio
 import hashlib
 import hmac
 import os
+import re
+import secrets
 import sys
 import tempfile
 import time
@@ -28,7 +30,7 @@ import httpx
 import razorpay
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from pydantic import BaseModel
@@ -41,7 +43,21 @@ if __package__ in (None, ""):
         sys.path.insert(0, repo_root)
 
 from src.config import get_settings
-from src.db.models import AppUser, get_session, init_db
+from src.db.models import (
+    AppUser,
+    MeetingJob,
+    TranscriptRecord,
+    _normalize_database_url,
+    build_asyncpg_ssl,
+    get_session,
+    init_db,
+)
+from src.agents.extraction_agent import (
+    get_meeting_template,
+    list_meeting_templates,
+    normalize_template_id,
+)
+from src.api.streaming import router as streaming_router
 from src.ingestion.meet_ingestion import GoogleMeetDrivePoller, ingest_manual_upload
 from src.ingestion.zoom_ingestion import router as zoom_router
 from src.app_queue.event_consumer import start_event_consumer
@@ -60,7 +76,7 @@ _startup_status: dict[str, bool] = {
     "consumer": False,
     "drive_poller": False,
 }
-_startup_dependency_timeout_seconds = 8
+_startup_dependency_timeout_seconds = 20
 _jwt_algorithm = "HS256"
 _google_oauth_state_ttl_seconds = 600
 _notion_oauth_state_ttl_seconds = 600
@@ -83,8 +99,11 @@ async def _run_database_migrations():
         logger.warning("schema.migration_skipped", reason="DATABASE_URL not configured")
         return
     
-    # Parse connection string - convert postgresql+asyncpg:// to postgresql://
-    connection_str = db_url.replace("postgresql+asyncpg://", "postgresql://")
+    # Strip libpq-only query params (sslmode, channel_binding, etc.) that asyncpg rejects.
+    connection_str = _normalize_database_url(db_url).replace(
+        "postgresql+asyncpg://", "postgresql://", 1
+    )
+    ssl_mode = build_asyncpg_ssl(db_url)
     
     # Define migrations as (column_name, column_definition)
     migrations = [
@@ -98,7 +117,7 @@ async def _run_database_migrations():
     
     try:
         # Create a direct asyncpg connection (bypasses the ORM engine and its statement cache)
-        conn = await asyncpg.connect(connection_str)
+        conn = await asyncpg.connect(connection_str, ssl=ssl_mode)
         try:
             for column_name, column_def in migrations:
                 try:
@@ -339,8 +358,15 @@ def _is_allowed_extension_redirect(redirect_to: str) -> bool:
             "127.0.0.1:3000",
         }:
             return True
-        # Allow production Railway / Vercel / custom domains
-        if netloc.endswith(".up.railway.app") or netloc.endswith(".vercel.app") or netloc.endswith(".yukt.ai") or netloc == "yukt.ai":
+        # Allow production Render / Railway / Vercel / Amplify / custom domains
+        if (
+            netloc.endswith(".onrender.com")
+            or netloc.endswith(".up.railway.app")
+            or netloc.endswith(".vercel.app")
+            or netloc.endswith(".amplifyapp.com")
+            or netloc.endswith(".yukt.ai")
+            or netloc == "yukt.ai"
+        ):
             return True
     return False
 
@@ -612,14 +638,25 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_extra_origins = [
+    origin.strip().rstrip("/")
+    for origin in str(settings.allowed_origins or "").split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "chrome-extension://*",
         "http://localhost:3000",
         "http://localhost:8000",
         "http://localhost:5173",
+        *_extra_origins,
     ] if settings.is_production else ["*"],
+    allow_origin_regex=(
+        r"^(chrome-extension://.*|moz-extension://.*|https://.*\.vercel\.app|https://.*\.onrender\.com|https://.*\.amplifyapp\.com|https://(.*\.)?yukt\.ai)$"
+        if settings.is_production
+        else None
+    ),
     allow_methods=["*"],
     allow_headers=["*"],
     allow_credentials=True,
@@ -627,6 +664,7 @@ app.add_middleware(
 
 #Routers
 app.include_router(zoom_router)
+app.include_router(streaming_router)
 
 
 #Health check
@@ -1401,18 +1439,601 @@ async def auth_subscribe(
         return _user_to_profile(db_user)
 
 
+async def _persist_initial_meeting_job(
+    meeting_id: str,
+    title: str,
+    source: str,
+    host_email: Optional[str],
+    audio_file_path: str,
+    template: str = "general",
+) -> None:
+    """Create initial MeetingJob row so uploads appear immediately in /api/meetings."""
+    try:
+        session = await get_session()
+        async with session:
+            existing = await session.scalar(
+                select(MeetingJob).where(MeetingJob.meeting_id == meeting_id)
+            )
+            if existing is None:
+                session.add(
+                    MeetingJob(
+                        meeting_id=meeting_id,
+                        source=source,
+                        title=title or "Uploaded recording",
+                        template=normalize_template_id(template),
+                        host_email=_normalize_email(host_email) if host_email else None,
+                        start_time=_utc_now(),
+                        status="queued",
+                        audio_file_path=audio_file_path,
+                    )
+                )
+                await session.commit()
+    except Exception as exc:
+        logger.warning("meetings.initial_persist_failed", meeting_id=meeting_id, error=str(exc))
+
+
+def _serialize_meeting_job(job: MeetingJob, is_live: bool = False) -> dict:
+    notion_url = (
+        f"https://notion.so/{str(job.notion_page_id).replace('-', '')}"
+        if job.notion_page_id
+        else None
+    )
+    template_id, template_cfg = get_meeting_template(getattr(job, "template", "general"))
+    share_slug = getattr(job, "share_slug", None)
+    is_public = bool(getattr(job, "is_public", False))
+    return {
+        "meeting_id": job.meeting_id,
+        "title": job.title or "Untitled meeting",
+        "source": job.source or "manual",
+        "template": template_id,
+        "template_label": template_cfg["label"],
+        "status": job.status or "unknown",
+        "is_live": is_live,
+        "start_time": job.start_time.isoformat() if job.start_time else None,
+        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+        "duration_minutes": job.duration_minutes,
+        "tldr": job.tldr,
+        "sentiment": job.sentiment,
+        "key_topics": list(job.key_topics or []),
+        "action_item_count": int(job.action_item_count or 0),
+        "decision_count": int(job.decision_count or 0),
+        "notion_page_id": job.notion_page_id,
+        "notion_url": notion_url,
+        "share_slug": share_slug,
+        "is_public": is_public,
+        "share_include_transcript": bool(getattr(job, "share_include_transcript", False)),
+        "share_include_tasks": bool(getattr(job, "share_include_tasks", True)),
+        "share_url": f"/share/{share_slug}" if is_public and share_slug else None,
+        "errors": list(job.errors or []),
+    }
+
+
+def _safe_export_filename(title: Optional[str], ext: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", str(title or "meeting")).strip("-").lower()
+    return f"{slug or 'meeting'}.{ext}"
+
+
+def _format_srt_timestamp(seconds: float) -> str:
+    safe_ms = max(0, int(round(float(seconds) * 1000)))
+    hours, rem = divmod(safe_ms, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    secs, millis = divmod(rem, 1_000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+
+
+def _build_meeting_markdown(job: MeetingJob, tx: Optional[TranscriptRecord]) -> str:
+    _, template_cfg = get_meeting_template(getattr(job, "template", "general"))
+    lines = [
+        f"# {job.title or 'Untitled meeting'}",
+        "",
+        f"- **Template:** {template_cfg['label']}",
+        f"- **Source:** {job.source or 'manual'}",
+        f"- **Status:** {job.status or 'unknown'}",
+    ]
+    if job.start_time:
+        lines.append(f"- **Date:** {job.start_time.isoformat()}")
+    if job.sentiment:
+        lines.append(f"- **Sentiment:** {job.sentiment}")
+    if job.key_topics:
+        lines.append(f"- **Topics:** {', '.join(job.key_topics)}")
+    if job.notion_page_id:
+        lines.append(f"- **Notion:** https://notion.so/{str(job.notion_page_id).replace('-', '')}")
+    lines.append("")
+
+    if job.tldr:
+        lines.extend(["## TL;DR", "", job.tldr, ""])
+    if job.full_summary:
+        lines.extend(["## Summary", "", job.full_summary, ""])
+    action_items = list(job.action_items_json or [])
+    if action_items:
+        lines.extend(["## Action Items", ""])
+        for item in action_items:
+            meta = " | ".join(
+                str(v)
+                for v in (item.get("owner"), item.get("deadline"), item.get("priority"))
+                if v
+            )
+            desc = item.get("description", "")
+            lines.append(f"- [ ] {desc}" + (f" ({meta})" if meta else ""))
+        lines.append("")
+    decisions = list(job.decisions_json or [])
+    if decisions:
+        lines.extend(["## Decisions", ""])
+        for dec in decisions:
+            rationale = f" — {dec.get('rationale')}" if dec.get("rationale") else ""
+            lines.append(f"- **{dec.get('description', '')}**{rationale}")
+        lines.append("")
+    if tx and tx.raw_text:
+        lines.extend(["## Transcript", "", tx.raw_text, ""])
+    return "\n".join(lines).strip() + "\n"
+
+
+def _build_meeting_txt(job: MeetingJob, tx: Optional[TranscriptRecord]) -> str:
+    _, template_cfg = get_meeting_template(getattr(job, "template", "general"))
+    lines = [
+        job.title or "Untitled meeting",
+        "=" * min(len(job.title or "Untitled meeting"), 60),
+        f"Template: {template_cfg['label']}",
+        f"Source: {job.source or 'manual'}",
+        f"Status: {job.status or 'unknown'}",
+    ]
+    if job.start_time:
+        lines.append(f"Date: {job.start_time.isoformat()}")
+    if job.key_topics:
+        lines.append(f"Topics: {', '.join(job.key_topics)}")
+    lines.append("")
+
+    if job.tldr:
+        lines.extend(["TL;DR", "-----", job.tldr, ""])
+    if job.full_summary:
+        lines.extend(["SUMMARY", "-------", job.full_summary, ""])
+    action_items = list(job.action_items_json or [])
+    if action_items:
+        lines.extend(["ACTION ITEMS", "------------"])
+        for item in action_items:
+            meta = " | ".join(
+                str(v)
+                for v in (item.get("owner"), item.get("deadline"), item.get("priority"))
+                if v
+            )
+            lines.append(f"- {item.get('description', '')}" + (f" [{meta}]" if meta else ""))
+        lines.append("")
+    decisions = list(job.decisions_json or [])
+    if decisions:
+        lines.extend(["DECISIONS", "---------"])
+        for dec in decisions:
+            rationale = f" ({dec.get('rationale')})" if dec.get("rationale") else ""
+            lines.append(f"- {dec.get('description', '')}{rationale}")
+        lines.append("")
+    if tx and tx.raw_text:
+        lines.extend(["TRANSCRIPT", "----------", tx.raw_text, ""])
+    return "\n".join(lines).strip() + "\n"
+
+
+def _build_meeting_srt(job: MeetingJob, tx: Optional[TranscriptRecord]) -> str:
+    """Export real timestamped transcript chunks as SRT, or synthesize clean cues from raw text."""
+    entries: list[str] = []
+    chunks = list(getattr(tx, "chunks_json", None) or []) if tx else []
+
+    if chunks:
+        idx = 1
+        for chunk in chunks:
+            text_val = str(chunk.get("text") or "").strip()
+            if not text_val:
+                continue
+            start_s = float(chunk.get("start_time") or 0.0)
+            end_s = float(chunk.get("end_time") or (start_s + 3.0))
+            if end_s <= start_s:
+                end_s = start_s + 2.0
+            speaker = str(chunk.get("speaker") or "").strip()
+            cue_text = f"{speaker}: {text_val}" if speaker else text_val
+            entries.append(
+                f"{idx}\n{_format_srt_timestamp(start_s)} --> {_format_srt_timestamp(end_s)}\n{cue_text}"
+            )
+            idx += 1
+        if entries:
+            return "\n\n".join(entries) + "\n"
+
+    # Fallback when no per-chunk timestamps were stored (e.g., older rows or Whisper flat output)
+    source_text = (tx.raw_text if tx and tx.raw_text else "") or job.full_summary or job.tldr or ""
+    raw_lines = [line.strip() for line in source_text.splitlines() if line.strip()]
+    if not raw_lines:
+        return ""
+
+    # Split overly long single-line paragraphs into readable ~16-word subtitle cues
+    cues: list[str] = []
+    for line in raw_lines:
+        words = line.split()
+        if len(words) <= 18:
+            cues.append(line)
+        else:
+            for i in range(0, len(words), 16):
+                cues.append(" ".join(words[i : i + 16]))
+
+    cursor = 0.0
+    for idx, cue_text in enumerate(cues, start=1):
+        word_count = len(cue_text.split())
+        duration = max(2.5, min(8.0, word_count * 0.4))
+        end_s = cursor + duration
+        entries.append(
+            f"{idx}\n{_format_srt_timestamp(cursor)} --> {_format_srt_timestamp(end_s)}\n{cue_text}"
+        )
+        cursor = end_s
+
+    return "\n\n".join(entries) + "\n"
+
+
+class RegenerateMeetingRequest(BaseModel):
+    template: str = "general"
+
+
+class ShareSettingsRequest(BaseModel):
+    is_public: bool
+    include_transcript: bool = False
+    include_tasks: bool = True
+    rotate_slug: bool = False
+
+
+@app.get("/api/templates", tags=["meetings"])
+async def get_templates():
+    """List available meeting summarization templates."""
+    return {"templates": list_meeting_templates()}
+
+
+@app.get("/api/meetings", tags=["meetings"])
+async def list_meetings(
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    """List meetings belonging to the authenticated user, newest first."""
+    user = await _get_current_user_from_bearer(authorization)
+    from src.app_queue.event_consumer import _live_sessions
+
+    session = await get_session()
+    async with session:
+        rows = (
+            await session.scalars(
+                select(MeetingJob)
+                .where(MeetingJob.host_email == user.email)
+                .order_by(MeetingJob.created_at.desc())
+                .limit(limit)
+            )
+        ).all()
+
+    items = [
+        _serialize_meeting_job(row, is_live=row.meeting_id in _live_sessions)
+        for row in rows
+    ]
+    return {"meetings": items}
+
+
+@app.get("/api/meetings/{meeting_id}", tags=["meetings"])
+async def get_meeting_detail(
+    meeting_id: str,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    """Return full summary, action items, decisions, and transcript for a meeting."""
+    user = await _get_current_user_from_bearer(authorization)
+    from src.app_queue.event_consumer import _live_sessions
+
+    session = await get_session()
+    async with session:
+        job = await session.scalar(
+            select(MeetingJob).where(MeetingJob.meeting_id == meeting_id)
+        )
+        if not job:
+            raise HTTPException(status_code=404, detail="Meeting not found")
+        if job.host_email and _normalize_email(job.host_email) != user.email:
+            raise HTTPException(status_code=403, detail="Not authorized to view this meeting")
+
+        tx = await session.scalar(
+            select(TranscriptRecord)
+            .where(TranscriptRecord.meeting_id == meeting_id)
+            .order_by(TranscriptRecord.created_at.desc())
+        )
+
+    payload = _serialize_meeting_job(job, is_live=meeting_id in _live_sessions)
+    payload.update(
+        {
+            "full_summary": job.full_summary,
+            "action_items": list(job.action_items_json or []),
+            "decisions": list(job.decisions_json or []),
+            "transcript": tx.raw_text if tx else "",
+            "transcript_length_chars": int(job.transcript_length_chars or 0),
+            "has_timestamps": bool(tx and getattr(tx, "chunks_json", None)),
+        }
+    )
+    return payload
+
+
+@app.post("/api/meetings/{meeting_id}/regenerate", tags=["meetings"])
+async def regenerate_meeting_summary(
+    meeting_id: str,
+    payload: RegenerateMeetingRequest,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    """Re-run summarization/tasks/decisions on the stored transcript with a new template."""
+    user = await _get_current_user_from_bearer(authorization)
+    from src.agents.memory_agent import memory_storage_agent
+    from src.agents.orchestrator import parallel_extraction_node
+    from src.app_queue.event_consumer import _live_sessions
+
+    template_id = normalize_template_id(payload.template)
+
+    session = await get_session()
+    async with session:
+        job = await session.scalar(
+            select(MeetingJob).where(MeetingJob.meeting_id == meeting_id)
+        )
+        if not job:
+            raise HTTPException(status_code=404, detail="Meeting not found")
+        if job.host_email and _normalize_email(job.host_email) != user.email:
+            raise HTTPException(status_code=403, detail="Not authorized to modify this meeting")
+
+        tx = await session.scalar(
+            select(TranscriptRecord)
+            .where(TranscriptRecord.meeting_id == meeting_id)
+            .order_by(TranscriptRecord.created_at.desc())
+        )
+        if not tx or not str(tx.raw_text or "").strip():
+            raise HTTPException(
+                status_code=400,
+                detail="No stored transcript available yet to regenerate summary.",
+            )
+
+        state = {
+            "meeting_id": job.meeting_id,
+            "title": job.title or "Untitled meeting",
+            "template": template_id,
+            "source": job.source or "manual",
+            "host_email": job.host_email or user.email,
+            "start_time": job.start_time,
+            "duration_minutes": job.duration_minutes or 0,
+            "raw_transcript": tx.raw_text,
+            "transcript_language": "auto",
+            "participants": [],
+            "errors": [],
+        }
+
+        extracted = await parallel_extraction_node(state)
+        summary = extracted.get("summary")
+        action_items = extracted.get("action_items") or []
+        decisions = extracted.get("decisions") or []
+
+        if summary is None:
+            errs = extracted.get("errors") or ["Regeneration failed"]
+            raise HTTPException(status_code=502, detail=errs[0])
+
+        serialized_actions = [
+            item.model_dump(mode="json") if hasattr(item, "model_dump") else dict(item)
+            for item in action_items
+        ]
+        serialized_decisions = [
+            item.model_dump(mode="json") if hasattr(item, "model_dump") else dict(item)
+            for item in decisions
+        ]
+
+        job.template = template_id
+        job.tldr = summary.tldr
+        job.full_summary = summary.full_summary
+        job.key_topics = list(summary.key_topics or [])
+        job.sentiment = summary.sentiment
+        job.action_items_json = serialized_actions
+        job.decisions_json = serialized_decisions
+        job.action_item_count = len(serialized_actions)
+        job.decision_count = len(serialized_decisions)
+        job.updated_at = _utc_now()
+        await session.commit()
+        await session.refresh(job)
+
+        # Best-effort update in ChromaDB so AI Chat reflects the regenerated template output
+        try:
+            await memory_storage_agent({**state, **extracted})
+        except Exception:
+            pass
+
+        result = _serialize_meeting_job(job, is_live=meeting_id in _live_sessions)
+        result.update(
+            {
+                "full_summary": job.full_summary,
+                "action_items": list(job.action_items_json or []),
+                "decisions": list(job.decisions_json or []),
+                "transcript": tx.raw_text,
+                "transcript_length_chars": int(job.transcript_length_chars or len(tx.raw_text)),
+                "has_timestamps": bool(getattr(tx, "chunks_json", None)),
+            }
+        )
+        return result
+
+
+@app.get("/api/meetings/{meeting_id}/export", tags=["meetings"])
+async def export_meeting(
+    meeting_id: str,
+    format: Literal["md", "txt", "srt"] = Query(default="md"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    """Export meeting notes or transcript as Markdown (.md), plain text (.txt), or subtitles (.srt)."""
+    user = await _get_current_user_from_bearer(authorization)
+
+    session = await get_session()
+    async with session:
+        job = await session.scalar(
+            select(MeetingJob).where(MeetingJob.meeting_id == meeting_id)
+        )
+        if not job:
+            raise HTTPException(status_code=404, detail="Meeting not found")
+        if job.host_email and _normalize_email(job.host_email) != user.email:
+            raise HTTPException(status_code=403, detail="Not authorized to export this meeting")
+
+        tx = await session.scalar(
+            select(TranscriptRecord)
+            .where(TranscriptRecord.meeting_id == meeting_id)
+            .order_by(TranscriptRecord.created_at.desc())
+        )
+
+    if format == "txt":
+        body = _build_meeting_txt(job, tx)
+        media_type = "text/plain; charset=utf-8"
+    elif format == "srt":
+        body = _build_meeting_srt(job, tx)
+        if not body:
+            raise HTTPException(status_code=400, detail="No transcript content available for SRT export")
+        media_type = "application/x-subrip; charset=utf-8"
+    else:
+        body = _build_meeting_markdown(job, tx)
+        media_type = "text/markdown; charset=utf-8"
+
+    filename = _safe_export_filename(job.title, format)
+    return PlainTextResponse(
+        content=body,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/meetings/{meeting_id}/share", tags=["meetings"])
+async def update_meeting_share(
+    meeting_id: str,
+    payload: ShareSettingsRequest,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    """Enable, update, rotate, or revoke a public read-only recap link."""
+    user = await _get_current_user_from_bearer(authorization)
+
+    session = await get_session()
+    async with session:
+        job = await session.scalar(
+            select(MeetingJob).where(MeetingJob.meeting_id == meeting_id)
+        )
+        if not job:
+            raise HTTPException(status_code=404, detail="Meeting not found")
+        if job.host_email and _normalize_email(job.host_email) != user.email:
+            raise HTTPException(status_code=403, detail="Not authorized to share this meeting")
+
+        if payload.rotate_slug or (payload.is_public and not job.share_slug):
+            candidate = secrets.token_urlsafe(8)
+            while await session.scalar(select(MeetingJob).where(MeetingJob.share_slug == candidate)):
+                candidate = secrets.token_urlsafe(8)
+            job.share_slug = candidate
+
+        job.is_public = bool(payload.is_public)
+        job.share_include_transcript = bool(payload.include_transcript)
+        job.share_include_tasks = bool(payload.include_tasks)
+        job.updated_at = _utc_now()
+        await session.commit()
+        await session.refresh(job)
+
+        return {
+            "meeting_id": job.meeting_id,
+            "share_slug": job.share_slug,
+            "is_public": bool(job.is_public),
+            "share_include_transcript": bool(job.share_include_transcript),
+            "share_include_tasks": bool(job.share_include_tasks),
+            "share_url": f"/share/{job.share_slug}" if job.is_public and job.share_slug else None,
+        }
+
+
+@app.get("/api/share/{slug}", tags=["share"])
+async def get_shared_meeting(slug: str):
+    """Public read-only recap endpoint (no auth required)."""
+    clean_slug = str(slug or "").strip()
+    if not clean_slug:
+        raise HTTPException(status_code=404, detail="Shared recap not found")
+
+    session = await get_session()
+    async with session:
+        job = await session.scalar(
+            select(MeetingJob).where(
+                MeetingJob.share_slug == clean_slug,
+                MeetingJob.is_public.is_(True),
+            )
+        )
+        if not job:
+            raise HTTPException(status_code=404, detail="Shared recap not found or disabled")
+
+        transcript_text: Optional[str] = None
+        if job.share_include_transcript:
+            tx = await session.scalar(
+                select(TranscriptRecord)
+                .where(TranscriptRecord.meeting_id == job.meeting_id)
+                .order_by(TranscriptRecord.created_at.desc())
+            )
+            transcript_text = tx.raw_text if tx else ""
+
+    template_id, template_cfg = get_meeting_template(getattr(job, "template", "general"))
+    return {
+        "title": job.title or "Untitled meeting",
+        "source": job.source or "manual",
+        "template": template_id,
+        "template_label": template_cfg["label"],
+        "start_time": job.start_time.isoformat() if job.start_time else None,
+        "duration_minutes": job.duration_minutes,
+        "sentiment": job.sentiment,
+        "key_topics": list(job.key_topics or []),
+        "tldr": job.tldr,
+        "full_summary": job.full_summary,
+        "decisions": list(job.decisions_json or []),
+        "action_items": list(job.action_items_json or []) if job.share_include_tasks else [],
+        "includes_tasks": bool(job.share_include_tasks),
+        "includes_transcript": bool(job.share_include_transcript),
+        "transcript": transcript_text,
+    }
+
+
+@app.delete("/api/meetings/{meeting_id}", tags=["meetings"])
+async def delete_meeting(
+    meeting_id: str,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    """Delete a meeting job and its stored transcript."""
+    user = await _get_current_user_from_bearer(authorization)
+    from sqlalchemy import delete
+
+    session = await get_session()
+    async with session:
+        job = await session.scalar(
+            select(MeetingJob).where(MeetingJob.meeting_id == meeting_id)
+        )
+        if not job:
+            raise HTTPException(status_code=404, detail="Meeting not found")
+        if job.host_email and _normalize_email(job.host_email) != user.email:
+            raise HTTPException(status_code=403, detail="Not authorized to delete this meeting")
+
+        await session.execute(
+            delete(TranscriptRecord).where(TranscriptRecord.meeting_id == meeting_id)
+        )
+        await session.delete(job)
+        await session.commit()
+
+    from src.agents.memory_agent import delete_meeting_memory
+
+    await delete_meeting_memory(meeting_id)
+    return {"deleted": True, "meeting_id": meeting_id}
+
+
 #Manual upload endpoint (for testing + Google Meet workaround)
 
 @app.post("/api/upload", tags=["ingestion"])
 async def upload_recording(
     file: UploadFile = File(...),
     title: str = Form(default="Uploaded recording"),
+    template: str = Form(default="general"),
     meeting_id: Optional[str] = Form(default=None),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ):
     """
     Upload an audio/video file to trigger the full processing pipeline.
     Accepts: .mp4, .m4a, .mp3, .wav, .webm
     """
+    user_email: Optional[str] = None
+    if authorization and authorization.lower().startswith("bearer "):
+        try:
+            token = authorization.split(" ", 1)[1].strip()
+            claims = _decode_access_token(token)
+            user_email = _normalize_email(claims.get("email", "")) or None
+        except HTTPException:
+            user_email = None
+
     if not _is_supported_upload_content_type(file.content_type):
         raise HTTPException(
             status_code=400,
@@ -1433,14 +2054,26 @@ async def upload_recording(
     async with aiofiles.open(tmp_name, "wb") as f:
         await f.write(content)
 
+    normalized_template = normalize_template_id(template)
+
     # Push to queue
     mid = await ingest_manual_upload(
         file_path=tmp_name,
         title=title,
         meeting_id=meeting_id,
+        host_email=user_email,
+        template=normalized_template,
+    )
+    await _persist_initial_meeting_job(
+        meeting_id=mid,
+        title=title,
+        source="manual",
+        host_email=user_email,
+        audio_file_path=tmp_name,
+        template=normalized_template,
     )
 
-    logger.info("api.upload", meeting_id=mid, filename=file.filename, bytes=len(content))
+    logger.info("api.upload", meeting_id=mid, filename=file.filename, bytes=len(content), user_email=user_email)
     return {
         "meeting_id": mid,
         "status": "queued",
@@ -1452,6 +2085,7 @@ async def upload_recording(
 async def upload_recording_from_extension(
     file: UploadFile = File(...),
     title: str = Form(default="Chrome meeting recording"),
+    template: str = Form(default="general"),
     meeting_id: Optional[str] = Form(default=None),
     source_url: Optional[str] = Form(default=None),
     extension_key: Optional[str] = Header(default=None, alias="X-Extension-Key"),
@@ -1535,12 +2169,23 @@ async def upload_recording_from_extension(
     if notion_tasks_db_id:
         client_credentials["notion_tasks_db_id"] = notion_tasks_db_id
 
+    normalized_template = normalize_template_id(template)
+
     mid = await ingest_manual_upload(
         file_path=tmp_name,
         title=title,
         meeting_id=meeting_id,
         client_credentials=client_credentials,
         host_email=user_email,
+        template=normalized_template,
+    )
+    await _persist_initial_meeting_job(
+        meeting_id=mid,
+        title=title,
+        source="manual",
+        host_email=user_email,
+        audio_file_path=tmp_name,
+        template=normalized_template,
     )
 
     if user is not None:
@@ -1586,17 +2231,19 @@ async def ai_chat(payload: ChatRequestPayload, authorization: Optional[str] = He
     if not message:
         raise HTTPException(status_code=400, detail="Message is required")
     
-    from src.agents.memory_agent import _retrieve_context, _format_context
+    from src.agents.memory_agent import _extract_sources, _format_context, _retrieve_context
     from src.agents.extraction_agent import _llm_call
     import asyncio
     
-    # Retrieve context
+    # Retrieve context scoped strictly to the authenticated user
     loop = asyncio.get_event_loop()
-    results = await loop.run_in_executor(None, _retrieve_context, message, "")
+    results = await loop.run_in_executor(None, _retrieve_context, message, "", user.email)
     
     context = ""
+    sources = []
     if results:
         context = _format_context(results)
+        sources = _extract_sources(results)
         
     history = payload.history
     history_str = "\n".join([f"{m.get('role', 'user')}: {m.get('content', '')}" for m in history[-5:]])
@@ -1617,7 +2264,7 @@ User: {message}"""
     
     try:
         reply = await _llm_call(system_prompt, user_prompt, max_tokens=1000)
-        return {"reply": reply, "context_used": bool(context)}
+        return {"reply": reply, "context_used": bool(context), "sources": sources}
     except Exception as e:
         logger.error("api.chat_failed", error=str(e))
         raise HTTPException(status_code=500, detail="Failed to generate AI response")

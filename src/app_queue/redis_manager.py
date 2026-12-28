@@ -33,7 +33,11 @@ class RedisStreamManager:
             max_connections=20,
         )
         await self._client.ping()
-        logger.info("redis.connected", url=settings.redis_url)
+        from urllib.parse import urlparse
+
+        parsed = urlparse(settings.redis_url)
+        safe_target = f"{parsed.scheme}://{parsed.hostname or ''}:{parsed.port or ''}"
+        logger.info("redis.connected", target=safe_target)
         await self._ensure_consumer_groups()
 
     async def disconnect(self) -> None:
@@ -119,13 +123,16 @@ class RedisStreamManager:
         self,
         consumer_name: str,
         batch_size: int = 10,
-        block_ms: int = 2000,
+        block_ms: Optional[int] = None,
     ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
         """
         Yields (msg_id, parsed_message) tuples.
         Caller must call ack_message() after successful processing.
         Starts from pending (unacked) messages first, then new ones.
         """
+        effective_block_ms = (
+            settings.redis_block_ms if block_ms is None else block_ms
+        )
         # First: process any pending messages (recovered from crash)
         pending = await self.client.xpending_range(
             settings.redis_stream_meeting_events,
@@ -155,7 +162,7 @@ class RedisStreamManager:
                 consumername=consumer_name,
                 streams={settings.redis_stream_meeting_events: ">"},
                 count=batch_size,
-                block=block_ms,
+                block=effective_block_ms,
             )
             if not results:
                 await asyncio.sleep(0.1)

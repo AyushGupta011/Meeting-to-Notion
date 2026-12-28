@@ -7,6 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     libsndfile1 \
     curl \
+    ca-certificates \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
@@ -22,7 +23,7 @@ COPY . .
 
 # Non-root user + create volume mount-point dirs owned by appuser
 RUN useradd -m appuser \
-    && mkdir -p /tmp/meeting_memory /tmp/meeting_recordings \
+    && mkdir -p /tmp/meeting_recordings \
     && chown -R appuser:appuser /app /tmp
 USER appuser
 

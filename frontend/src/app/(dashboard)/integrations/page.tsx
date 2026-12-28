@@ -1,12 +1,11 @@
 "use client";
 
-import { useState, useEffect, useCallback, Suspense } from "react";
+import { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { API_BASE, getAuthToken } from "@/lib/api";
+import { CheckIcon, PlugIcon } from "@/components/Icons";
 import styles from "./integrations.module.css";
-
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 
 interface NotionDatabase {
   id: string;
@@ -24,9 +23,14 @@ export default function Integrations() {
 }
 
 function IntegrationsContent() {
-  // --- Notion state ---
-  const [notionConnected, setNotionConnected] = useState(false);
-  const [notionWorkspace, setNotionWorkspace] = useState("");
+  const searchParams = useSearchParams();
+  const isNotionCallback = searchParams.get("provider") === "notion";
+  const callbackWorkspace = searchParams.get("notion_workspace_name") || "";
+
+  const [notionConnected, setNotionConnected] = useState(isNotionCallback);
+  const [notionWorkspace, setNotionWorkspace] = useState(
+    isNotionCallback ? callbackWorkspace : ""
+  );
   const [notionLoading, setNotionLoading] = useState(false);
 
   const [databases, setDatabases] = useState<NotionDatabase[]>([]);
@@ -36,53 +40,54 @@ function IntegrationsContent() {
   const [dbSaved, setDbSaved] = useState(false);
   const [dbSaving, setDbSaving] = useState(false);
   const [showDbPicker, setShowDbPicker] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error" | "info";
+    text: string;
+  } | null>(
+    isNotionCallback
+      ? {
+          type: "success",
+          text: "Notion workspace connected! Click Configure to select your databases.",
+        }
+      : null
+  );
 
-  const searchParams = useSearchParams();
+  useEffect(() => {
+    let active = true;
+    const token = getAuthToken();
+    if (!token) return;
 
-  // Helper: get auth token from localStorage
-  const getToken = useCallback(() => {
-    if (typeof window === "undefined") return "";
-    return localStorage.getItem("auth_token") || "";
+    fetch(`${API_BASE}/api/auth/notion/credentials`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setNotionConnected(Boolean(data.is_connected));
+        setNotionWorkspace(data.notion_workspace_name || "");
+      })
+      .catch(() => {
+        /* backend offline — keep default state */
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // --- 1. Check if Notion is already connected ---
-  const checkNotionStatus = useCallback(async () => {
-    const token = getToken();
-    if (!token) return;
-    try {
-      const res = await fetch(`${API_BASE}/api/auth/notion/credentials`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setNotionConnected(data.is_connected);
-        setNotionWorkspace(data.notion_workspace_name || "");
-      }
-    } catch {
-      /* ignore */
-    }
-  }, [getToken]);
-
   useEffect(() => {
-    checkNotionStatus();
-  }, [checkNotionStatus]);
-
-  // --- 2. Handle OAuth callback redirect ---
-  useEffect(() => {
-    const provider = searchParams.get("provider");
-    if (provider === "notion") {
-      setNotionConnected(true);
-      setNotionWorkspace(searchParams.get("notion_workspace_name") || "");
-      // Clean up URL
+    if (isNotionCallback) {
       window.history.replaceState({}, "", "/integrations");
     }
-  }, [searchParams]);
+  }, [isNotionCallback]);
 
-  // --- 3. Start Notion OAuth ---
   const connectNotion = () => {
-    const token = getToken();
+    const token = getAuthToken();
     if (!token) {
-      alert("You must be logged in to connect Notion.");
+      setFeedback({
+        type: "error",
+        text: "Please sign in first to connect your Notion workspace.",
+      });
       return;
     }
     setNotionLoading(true);
@@ -90,34 +95,48 @@ function IntegrationsContent() {
     window.location.href = `${API_BASE}/api/auth/notion/start?redirect_to=${redirectTo}&token=${encodeURIComponent(token)}`;
   };
 
-  // --- 4. Load databases from Notion ---
   const loadDatabases = async () => {
     setDbLoading(true);
     setShowDbPicker(true);
-    const token = getToken();
+    setFeedback(null);
+    const token = getAuthToken();
     try {
       const res = await fetch(`${API_BASE}/api/auth/notion/databases`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.ok) {
-        const data = await res.json();
-        setDatabases(data.databases || []);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "Could not load Notion databases.");
       }
-    } catch {
-      /* ignore */
+      const data = await res.json();
+      setDatabases(data.databases || []);
+      if ((data.databases || []).length === 0) {
+        setFeedback({
+          type: "info",
+          text: "No shared databases found yet. Share a Meetings & Tasks database with the Yukt integration in Notion.",
+        });
+      }
+    } catch (error) {
+      setFeedback({
+        type: "error",
+        text: error instanceof Error ? error.message : "Failed to load databases.",
+      });
     } finally {
       setDbLoading(false);
     }
   };
 
-  // --- 5. Save database selection ---
   const saveDatabases = async () => {
-    const token = getToken();
+    const token = getAuthToken();
     if (!meetingsDbId || !tasksDbId) {
-      alert("Please select both databases.");
+      setFeedback({
+        type: "error",
+        text: "Please select both a Meetings database and a Tasks database.",
+      });
       return;
     }
     setDbSaving(true);
+    setFeedback(null);
     try {
       const res = await fetch(`${API_BASE}/api/auth/notion/set-databases`, {
         method: "POST",
@@ -130,94 +149,133 @@ function IntegrationsContent() {
           notion_tasks_db_id: tasksDbId,
         }),
       });
-      if (res.ok) {
-        setDbSaved(true);
-        setTimeout(() => setDbSaved(false), 3000);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "Failed to save database selection.");
       }
-    } catch {
-      alert("Failed to save databases.");
+      setDbSaved(true);
+      setFeedback({
+        type: "success",
+        text: "Database selection saved. New meeting summaries will sync automatically.",
+      });
+      setTimeout(() => setDbSaved(false), 3000);
+    } catch (error) {
+      setFeedback({
+        type: "error",
+        text: error instanceof Error ? error.message : "Failed to save databases.",
+      });
     } finally {
       setDbSaving(false);
     }
   };
 
-  // --- Static integrations ---
+  const notifyComingSoon = (name: string) => {
+    setFeedback({
+      type: "info",
+      text: `${name} integration is on the roadmap and coming soon.`,
+    });
+  };
+
   const integrationList = [
     {
-      name: "Slack",
-      badge: "NEW",
+      name: "Zoom",
+      initials: "ZM",
+      tint: "#1d63b8",
+      badge: "WEBHOOK",
       badgeType: "new",
       description:
-        "Connect Slack to your Yukt Workspace to easily invite contacts, share conversations, and get notifications.",
-      action: "Add",
+        "Receive recording.completed webhooks directly from Zoom Pro, Business, or Enterprise accounts.",
+      action: "Setup Guide",
+      actionType: "primary",
+    },
+    {
+      name: "Slack",
+      initials: "SL",
+      tint: "#6d28d9",
+      badge: "SOON",
+      badgeType: "soon",
+      description:
+        "Share meeting recaps, decisions, and action items straight into your team channels.",
+      action: "Notify me",
       actionType: "primary",
     },
     {
       name: "Salesforce",
-      badge: "Pro",
+      initials: "SF",
+      tint: "#0284c7",
+      badge: "PRO",
       badgeType: "pro",
       description:
-        "Connect Salesforce to sync your notes and insights to Salesforce contacts, enrich your CRM records, and stay on top of your deals.",
+        "Sync discovery call summaries and deal next steps automatically to Salesforce records.",
       action: "Upgrade",
-      actionSecondary: "Schedule demo",
       actionType: "upgrade",
     },
     {
       name: "HubSpot",
-      badge: "Pro",
+      initials: "HS",
+      tint: "#ea580c",
+      badge: "PRO",
       badgeType: "pro",
       description:
-        "Connect HubSpot to your Yukt Workspace to automatically enrich deals and prospects with insights from every call, boosting sales productivity.",
+        "Enrich contacts and deals with structured insights extracted from every sales call.",
       action: "Upgrade",
-      actionSecondary: "Schedule demo",
       actionType: "upgrade",
-    },
-    {
-      name: "Zoom",
-      badge: "",
-      badgeType: "",
-      description: "For Zoom.us Pro, Business or Enterprise.",
-      action: "Add",
-      actionType: "primary",
     },
   ];
 
   return (
     <div className={styles.integrationsLayout}>
-      {/* Top Header */}
       <div className={styles.header}>
         <h1 className={styles.pageTitle}>Account Settings</h1>
       </div>
 
-      {/* Tabs */}
       <div className={styles.tabsContainer}>
-        <div className={styles.tab}>General</div>
-        <div className={styles.tab}>Meetings</div>
-        <Link href="/plans" className={styles.tab} style={{ textDecoration: 'none' }}>Plans</Link>
+        <Link href="/plans" className={styles.tab}>
+          Plans
+        </Link>
         <div className={`${styles.tab} ${styles.activeTab}`}>Integrations</div>
-        <div className={styles.tab}>Notifications</div>
-        <div className={styles.tab}>Templates</div>
-        <div className={styles.tab}>Security</div>
+        <Link href="/home" className={styles.tab}>
+          Workspace
+        </Link>
+        <Link href="/chat" className={styles.tab}>
+          AI Chat
+        </Link>
       </div>
 
-      {/* Main Content */}
       <div className={styles.content}>
         <div className={styles.sectionHeading}>
           <h2 className={styles.sectionTitle}>
-            <span className={styles.icon}>🔌</span> Integrations
+            <PlugIcon width={20} height={20} className={styles.icon} />
+            Integrations
           </h2>
           <p className={styles.sectionSubTitle}>
-            Supercharge your workflow by connecting our platform with your
-            favorite apps.
+            Connect Yukt to Notion and your meeting tools so summaries sync automatically.
           </p>
         </div>
 
+        {feedback && (
+          <div
+            className={`${styles.feedbackBanner} ${styles[`feedback_${feedback.type}`]}`}
+            role="status"
+          >
+            <span>{feedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className={styles.feedbackClose}
+              aria-label="Dismiss"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
         <div className={styles.integrationsList}>
-          {/* ====== NOTION CARD ====== */}
+          {/* Notion Card */}
           <div className={`${styles.integrationCard} ${styles.notionCard}`}>
             <div className={styles.logoWrapper}>
               <div className={`${styles.tempLogo} ${styles.notionLogo}`}>
-                <svg width="22" height="22" viewBox="0 0 100 100" fill="none">
+                <svg width="22" height="22" viewBox="0 0 100 100" fill="none" aria-hidden="true">
                   <path
                     d="M6.017 4.313l55.333-4.087c6.797-.583 8.543-.19 12.817 2.917l17.663 12.443c2.913 2.14 3.883 2.723 3.883 5.053v68.243c0 4.277-1.553 6.807-6.99 7.193L24.467 99.967c-4.08.193-6.023-.39-8.16-3.113L3.3 79.94c-2.333-3.113-3.3-5.443-3.3-8.167V11.113c0-3.497 1.553-6.413 6.017-6.8z"
                     fill="#fff"
@@ -237,29 +295,31 @@ function IntegrationsContent() {
                 <h3 className={styles.name}>Notion</h3>
                 {notionConnected && (
                   <span className={`${styles.badge} ${styles.connected}`}>
-                    ✓ Connected
+                    <CheckIcon width={11} height={11} /> Connected
                   </span>
                 )}
               </div>
               <p className={styles.description}>
                 {notionConnected
-                  ? `Connected to workspace "${notionWorkspace || "Notion"}". Your meeting notes and tasks will be automatically synced.`
-                  : "Connect Notion to automatically save your meeting notes, summaries, and action items directly to your Notion workspace."}
+                  ? `Connected to workspace "${notionWorkspace || "Notion"}". Meeting notes and tasks sync directly to your chosen databases.`
+                  : "Connect Notion via OAuth to automatically save meeting summaries, decisions, and action items."}
               </p>
 
-              {/* Database Picker (after connected) */}
               {notionConnected && showDbPicker && (
                 <div className={styles.dbPicker}>
                   <div className={styles.dbPickerRow}>
-                    <label className={styles.dbLabel}>Meetings Database</label>
+                    <label className={styles.dbLabel} htmlFor="meetings-db">
+                      Meetings Database
+                    </label>
                     <select
+                      id="meetings-db"
                       className={styles.dbSelect}
                       value={meetingsDbId}
                       onChange={(e) => setMeetingsDbId(e.target.value)}
                       disabled={dbLoading}
                     >
                       <option value="">
-                        {dbLoading ? "Loading..." : "Select a database"}
+                        {dbLoading ? "Loading databases…" : "Select a database"}
                       </option>
                       {databases.map((db) => (
                         <option key={db.id} value={db.id}>
@@ -271,15 +331,18 @@ function IntegrationsContent() {
                   </div>
 
                   <div className={styles.dbPickerRow}>
-                    <label className={styles.dbLabel}>Tasks Database</label>
+                    <label className={styles.dbLabel} htmlFor="tasks-db">
+                      Tasks Database
+                    </label>
                     <select
+                      id="tasks-db"
                       className={styles.dbSelect}
                       value={tasksDbId}
                       onChange={(e) => setTasksDbId(e.target.value)}
                       disabled={dbLoading}
                     >
                       <option value="">
-                        {dbLoading ? "Loading..." : "Select a database"}
+                        {dbLoading ? "Loading databases…" : "Select a database"}
                       </option>
                       {databases.map((db) => (
                         <option key={db.id} value={db.id}>
@@ -291,15 +354,12 @@ function IntegrationsContent() {
                   </div>
 
                   <button
+                    type="button"
                     className={styles.saveDbBtn}
-                    onClick={saveDatabases}
+                    onClick={() => void saveDatabases()}
                     disabled={dbSaving || !meetingsDbId || !tasksDbId}
                   >
-                    {dbSaving
-                      ? "Saving..."
-                      : dbSaved
-                        ? "✓ Saved!"
-                        : "Save Selection"}
+                    {dbSaving ? "Saving…" : dbSaved ? "Saved!" : "Save Selection"}
                   </button>
                 </div>
               )}
@@ -308,37 +368,46 @@ function IntegrationsContent() {
             <div className={styles.actions}>
               {notionConnected ? (
                 <button
+                  type="button"
                   className={`${styles.addBtn} ${styles.configureBtn}`}
-                  onClick={loadDatabases}
+                  onClick={() => void loadDatabases()}
                 >
-                  {showDbPicker ? "Refresh" : "Configure"}
+                  {showDbPicker ? "Refresh DBs" : "Configure"}
                 </button>
               ) : (
                 <button
+                  type="button"
                   className={styles.addBtn}
                   onClick={connectNotion}
                   disabled={notionLoading}
                 >
-                  {notionLoading ? "Connecting..." : "Connect"}
+                  {notionLoading ? "Connecting…" : "Connect"}
                 </button>
               )}
             </div>
           </div>
 
-          {/* ====== OTHER INTEGRATIONS ====== */}
-          {integrationList.map((item, index) => (
-            <div key={index} className={styles.integrationCard}>
+          {/* Other Integrations */}
+          {integrationList.map((item) => (
+            <div key={item.name} className={styles.integrationCard}>
               <div className={styles.logoWrapper}>
-                <div className={styles.tempLogo}>{item.name[0]}</div>
+                <div
+                  className={styles.tempLogo}
+                  style={{
+                    color: item.tint,
+                    backgroundColor: `${item.tint}12`,
+                    borderColor: `${item.tint}30`,
+                  }}
+                >
+                  {item.initials}
+                </div>
               </div>
 
               <div className={styles.cardContent}>
                 <div className={styles.nameRow}>
                   <h3 className={styles.name}>{item.name}</h3>
                   {item.badge && (
-                    <span
-                      className={`${styles.badge} ${styles[item.badgeType]}`}
-                    >
+                    <span className={`${styles.badge} ${styles[item.badgeType]}`}>
                       {item.badge}
                     </span>
                   )}
@@ -348,18 +417,17 @@ function IntegrationsContent() {
 
               <div className={styles.actions}>
                 {item.actionType === "primary" ? (
-                  <button className={styles.addBtn}>{item.action}</button>
+                  <button
+                    type="button"
+                    className={`${styles.addBtn} ${styles.configureBtn}`}
+                    onClick={() => notifyComingSoon(item.name)}
+                  >
+                    {item.action}
+                  </button>
                 ) : (
-                  <div className={styles.upgradeActions}>
-                    <button className={styles.upgradeBtn}>
-                      {item.action}
-                    </button>
-                    {item.actionSecondary && (
-                      <button className={styles.demoBtn}>
-                        {item.actionSecondary}
-                      </button>
-                    )}
-                  </div>
+                  <Link href="/plans" className={styles.upgradeBtn}>
+                    {item.action}
+                  </Link>
                 )}
               </div>
             </div>

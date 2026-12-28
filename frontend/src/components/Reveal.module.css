@@ -1,0 +1,82 @@
+.reveal {
+  opacity: 0;
+  will-change: opacity, transform;
+  transition-property: opacity, transform;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dir_up {
+  transform: translate3d(0, 28px, 0);
+}
+
+.dir_left {
+  transform: translate3d(-28px, 0, 0);
+}
+
+.dir_right {
+  transform: translate3d(28px, 0, 0);
+}
+
+.dir_scale {
+  transform: scale(0.95) translate3d(0, 14px, 0);
+}
+
+.dir_none {
+  transform: none;
+}
+
+.visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+/* Scroll Progress Bar */
+.progressTrack {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 3px;
+  z-index: 100;
+  background: transparent;
+  pointer-events: none;
+}
+
+.progressBar {
+  height: 100%;
+  background: linear-gradient(90deg, #1d63b8 0%, #2563eb 45%, #2dd4bf 100%);
+  box-shadow: 0 0 12px rgba(45, 212, 191, 0.55);
+  transition: width 80ms linear;
+}
+
+/* Cursor Spotlight Card */
+.spotlight {
+  position: relative;
+  overflow: hidden;
+  --mx: 50%;
+  --my: 50%;
+}
+
+.spotlight::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.28s ease;
+  background: radial-gradient(
+    360px circle at var(--mx) var(--my),
+    rgba(45, 212, 191, 0.16),
+    transparent 65%
+  );
+  z-index: 1;
+}
+
+.spotlight:hover::before {
+  opacity: 1;
+}
+
+.spotlight > * {
+  position: relative;
+  z-index: 2;
+}

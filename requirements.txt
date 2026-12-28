@@ -32,7 +32,7 @@ google-api-python-client
 google-cloud-speech      # Google STT fallback
 
 # Vector DB
-chromadb
+pinecone>=7.0.0
 
 # Utilities 
 pydantic

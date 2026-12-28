@@ -1,83 +1,139 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, Suspense } from "react";
+import Image from "next/image";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { API_BASE, setAuthSession } from "@/lib/api";
+import { AppleLogo, GoogleLogo, MicrosoftLogo } from "@/components/Icons";
 import styles from "./page.module.css";
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
-
 export default function SignIn() {
-  const [success, setSuccess] = useState(false);
+  return (
+    <Suspense>
+      <SignInContent />
+    </Suspense>
+  );
+}
+
+function SignInContent() {
+  const searchParams = useSearchParams();
+  const oauthToken = searchParams.get("auth_token");
+  const [formSuccess, setFormSuccess] = useState(false);
+  const success = Boolean(oauthToken) || formSuccess;
+  const [showEmailForm, setShowEmailForm] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const token = params.get("auth_token");
-    if (token) {
-      setSuccess(true);
-      const user = {
-        email: params.get("user_email"),
-        name: params.get("user_name"),
-        provider: params.get("provider"),
-      };
-      
-      // Store in both keys for compatibility
-      localStorage.setItem("auth_token", token);
-      localStorage.setItem("authToken", token);
-      localStorage.setItem("auth_user", JSON.stringify(user));
-      
-      window.postMessage({
-        type: "YUKT_AUTH_SUCCESS",
-        token: token,
-        user: user
-      }, "*");
-      
-      // Clean URL and redirect
-      window.history.replaceState({}, "", "/signin");
-      setTimeout(() => {
-         window.location.href = "/home";
-      }, 1000);
-    }
-  }, []);
+    if (!oauthToken) return;
+    const user = {
+      email: searchParams.get("user_email"),
+      name: searchParams.get("user_name"),
+      provider: searchParams.get("provider"),
+    };
+    setAuthSession(oauthToken, user);
+
+    window.postMessage(
+      { type: "YUKT_AUTH_SUCCESS", token: oauthToken, user },
+      window.location.origin
+    );
+
+    window.history.replaceState({}, "", "/signin");
+    const timer = window.setTimeout(() => {
+      window.location.assign("/home");
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [oauthToken, searchParams]);
 
   const handleGoogleLogin = () => {
     const redirectTo = encodeURIComponent(window.location.origin + "/signin");
     window.location.href = `${API_BASE}/api/auth/google/start?redirect_to=${redirectTo}`;
   };
 
+  const handleEmailLogin = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setErrorMsg(null);
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "Invalid email or password.");
+      }
+
+      setAuthSession(data.access_token, data.user);
+      setFormSuccess(true);
+      setTimeout(() => {
+        window.location.assign("/home");
+      }, 600);
+    } catch (error) {
+      setErrorMsg(
+        error instanceof Error ? error.message : "Could not sign in right now."
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <div className={styles.pageWrapper}>
       <header className={styles.header}>
         <Link href="/" className={styles.logo}>
-          <span className={styles.logoIcon}>Y</span>
+          <Image src="/logo.png" alt="Yukt" width={28} height={28} className={styles.logoImg} />
           <span className={styles.logoText}>yukt</span>
         </Link>
       </header>
 
       <main className={styles.mainContent}>
         <div className={styles.authCard}>
-          <h1 className={styles.title}>Sign In</h1>
+          <h1 className={styles.title}>Welcome back</h1>
+          <p className={styles.subtitle}>Sign in to access your meeting notes and AI Chat</p>
 
           {success && (
             <div className={styles.successMsg}>
-              Successfully authenticated. Redirecting...
+              Successfully authenticated. Redirecting to your workspace…
             </div>
           )}
+
+          {errorMsg && <div className={styles.errorMsg}>{errorMsg}</div>}
 
           {!success && (
             <>
               <div className={styles.oauthGroup}>
-                <button type="button" className={styles.oauthBtn} onClick={handleGoogleLogin}>
-                  <strong className={styles.iconColorGoogle}>G</strong>
-                  Continue with Google
+                <button
+                  type="button"
+                  className={styles.oauthBtn}
+                  onClick={handleGoogleLogin}
+                >
+                  <GoogleLogo />
+                  <span>Continue with Google</span>
                 </button>
-                <button type="button" className={styles.oauthBtn}>
-                  <strong className={styles.iconColorMs}>#</strong>
-                  Continue with Microsoft
+                <button
+                  type="button"
+                  className={styles.oauthBtn}
+                  onClick={() =>
+                    setErrorMsg("Microsoft sign-in is coming soon. Please use Google or email.")
+                  }
+                >
+                  <MicrosoftLogo />
+                  <span>Continue with Microsoft</span>
                 </button>
-                <button type="button" className={styles.oauthBtn}>
-                  <strong className={styles.iconColorApple}></strong>
-                  Continue with Apple
+                <button
+                  type="button"
+                  className={styles.oauthBtn}
+                  onClick={() =>
+                    setErrorMsg("Apple sign-in is coming soon. Please use Google or email.")
+                  }
+                >
+                  <AppleLogo />
+                  <span>Continue with Apple</span>
                 </button>
               </div>
 
@@ -85,15 +141,49 @@ export default function SignIn() {
                 <span>OR</span>
               </div>
 
-              <div className={styles.linkGroup}>
-                <button type="button" className={styles.linkText}>Other ways to log in</button>
-                <span className={styles.plainText}>
-                  or <Link href="/signup" className={styles.linkText}>Create Account</Link>
-                </span>
-              </div>
+              {showEmailForm ? (
+                <form className={styles.emailForm} onSubmit={handleEmailLogin}>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="Work email"
+                    className={styles.input}
+                    autoComplete="email"
+                  />
+                  <input
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Password"
+                    className={styles.input}
+                    autoComplete="current-password"
+                  />
+                  <button type="submit" className={styles.submitBtn} disabled={loading}>
+                    {loading ? "Signing in…" : "Sign in with email"}
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  className={styles.linkText}
+                  onClick={() => setShowEmailForm(true)}
+                >
+                  Continue with email &amp; password
+                </button>
+              )}
+
+              <p className={styles.switchText}>
+                New to Yukt?{" "}
+                <Link href="/signup" className={styles.linkText}>
+                  Create account
+                </Link>
+              </p>
 
               <p className={styles.footerText}>
-                By using Yukt you agree to the <a href="#" className={styles.footerLink}>Terms of Service</a> and <a href="#" className={styles.footerLink}>Privacy Policy</a>
+                By continuing, you agree to the Yukt Terms of Service and Privacy Policy.
               </p>
             </>
           )}

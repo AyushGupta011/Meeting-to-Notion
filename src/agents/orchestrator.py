@@ -14,6 +14,7 @@ from langgraph.graph import END, START, StateGraph
 from src.agents.extraction_agent import (
     decision_agent,
     formatter_agent,
+    normalize_template_id,
     summarization_agent,
     task_extraction_agent,
 )
@@ -315,6 +316,115 @@ def build_meeting_graph() -> StateGraph:
 _graph = build_meeting_graph()
 
 
+async def _persist_meeting_result(state: MeetingState) -> None:
+    """Persist completed/failed meeting metadata & transcript to Postgres (non-fatal)."""
+    meeting_id = str(state.get("meeting_id") or "").strip()
+    if not meeting_id:
+        return
+
+    try:
+        from datetime import datetime
+        from sqlalchemy import select
+        from src.db.models import MeetingJob, TranscriptRecord, get_session
+
+        summary = state.get("summary")
+        action_items = state.get("action_items") or []
+        decisions = state.get("decisions") or []
+        raw_transcript = state.get("raw_transcript") or ""
+        source_val = state.get("source")
+        source_str = source_val.value if hasattr(source_val, "value") else str(source_val or "manual")
+        status_val = state.get("status")
+        status_str = status_val.value if hasattr(status_val, "value") else str(status_val or "completed")
+        start_time = state.get("start_time")
+        if start_time is not None and getattr(start_time, "tzinfo", None) is not None:
+            start_time = start_time.replace(tzinfo=None)
+
+        serialized_actions = [
+            item.model_dump(mode="json") if hasattr(item, "model_dump") else dict(item)
+            for item in action_items
+        ]
+        serialized_decisions = [
+            item.model_dump(mode="json") if hasattr(item, "model_dump") else dict(item)
+            for item in decisions
+        ]
+
+        session = await get_session()
+        async with session:
+            job = await session.scalar(
+                select(MeetingJob).where(MeetingJob.meeting_id == meeting_id)
+            )
+            if job is None:
+                job = MeetingJob(
+                    meeting_id=meeting_id,
+                    source=source_str,
+                    title=state.get("title") or "Untitled meeting",
+                    host_email=str(state.get("host_email") or "").strip().lower() or None,
+                    start_time=start_time or datetime.utcnow(),
+                )
+                session.add(job)
+
+            job.title = state.get("title") or job.title
+            job.template = normalize_template_id(state.get("template") or job.template)
+            if state.get("host_email"):
+                job.host_email = str(state.get("host_email")).strip().lower()
+            job.status = status_str
+            job.errors = list(state.get("errors") or [])
+            job.audio_file_path = state.get("audio_file_path") or job.audio_file_path
+            job.duration_minutes = state.get("duration_minutes") or job.duration_minutes
+            job.transcript_length_chars = len(raw_transcript)
+            job.notion_page_id = state.get("notion_page_id") or job.notion_page_id
+            job.notion_task_count = len(state.get("notion_task_ids") or [])
+            job.action_item_count = len(serialized_actions)
+            job.decision_count = len(serialized_decisions)
+            job.action_items_json = serialized_actions
+            job.decisions_json = serialized_decisions
+
+            if summary is not None:
+                job.key_topics = list(summary.key_topics or [])
+                job.sentiment = summary.sentiment
+                job.tldr = summary.tldr
+                job.full_summary = summary.full_summary
+
+            if status_str in {"completed", "failed"}:
+                job.completed_at = datetime.utcnow()
+
+            if raw_transcript:
+                existing_tx = await session.scalar(
+                    select(TranscriptRecord).where(TranscriptRecord.meeting_id == meeting_id)
+                )
+                raw_chunks = state.get("transcript_chunks") or []
+                serialized_chunks = [
+                    {
+                        "speaker": c.speaker if hasattr(c, "speaker") else c.get("speaker"),
+                        "text": c.text if hasattr(c, "text") else c.get("text", ""),
+                        "start_time": float(c.start_time if hasattr(c, "start_time") else c.get("start_time", 0.0)),
+                        "end_time": float(c.end_time if hasattr(c, "end_time") else c.get("end_time", 0.0)),
+                    }
+                    for c in raw_chunks
+                    if (c.text if hasattr(c, "text") else c.get("text", "")).strip()
+                ]
+                chunks_count = len(serialized_chunks)
+                if existing_tx is None:
+                    session.add(
+                        TranscriptRecord(
+                            meeting_id=meeting_id,
+                            raw_text=raw_transcript,
+                            chunk_count=chunks_count,
+                            chunks_json=serialized_chunks or None,
+                            transcription_method="batch",
+                        )
+                    )
+                else:
+                    existing_tx.raw_text = raw_transcript
+                    existing_tx.chunk_count = chunks_count
+                    if serialized_chunks:
+                        existing_tx.chunks_json = serialized_chunks
+
+            await session.commit()
+    except Exception as exc:
+        logger.warning("pipeline.db_persist_failed", meeting_id=meeting_id, error=str(exc))
+
+
 async def run_meeting_pipeline(initial_state: MeetingState) -> MeetingState:
     """
     Execute the full LangGraph pipeline for a meeting.
@@ -325,6 +435,7 @@ async def run_meeting_pipeline(initial_state: MeetingState) -> MeetingState:
 
     try:
         final_state = await _graph.ainvoke(initial_state)
+        await _persist_meeting_result(final_state)
         logger.info(
             "pipeline.complete",
             meeting_id=meeting_id,
@@ -334,11 +445,13 @@ async def run_meeting_pipeline(initial_state: MeetingState) -> MeetingState:
         return final_state
     except Exception as e:
         logger.error("pipeline.crashed", meeting_id=meeting_id, error=str(e))
-        return {
+        failed_state: MeetingState = {
             **initial_state,
             "status": MeetingStatus.FAILED,
             "errors": (initial_state.get("errors") or []) + [str(e)],
         }
+        await _persist_meeting_result(failed_state)
+        return failed_state
 
 
 async def run_partial_pipeline(initial_state: MeetingState) -> MeetingState:

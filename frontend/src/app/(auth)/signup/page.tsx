@@ -1,111 +1,202 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, Suspense } from "react";
+import Image from "next/image";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { API_BASE, setAuthSession } from "@/lib/api";
+import { GoogleLogo, MicrosoftLogo } from "@/components/Icons";
 import styles from "./page.module.css";
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
-
 export default function SignUp() {
-  const [success, setSuccess] = useState(false);
+  return (
+    <Suspense>
+      <SignUpContent />
+    </Suspense>
+  );
+}
+
+function SignUpContent() {
+  const searchParams = useSearchParams();
+  const oauthToken = searchParams.get("auth_token");
+  const [formSuccess, setFormSuccess] = useState(false);
+  const success = Boolean(oauthToken) || formSuccess;
+  const [showEmailForm, setShowEmailForm] = useState(false);
+  const [fullName, setFullName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const token = params.get("auth_token");
-    if (token) {
-      setSuccess(true);
-      const user = {
-        email: params.get("user_email"),
-        name: params.get("user_name"),
-        provider: params.get("provider"),
-      };
-      
-      // Store in both keys for compatibility
-      localStorage.setItem("auth_token", token);
-      localStorage.setItem("authToken", token);
-      localStorage.setItem("auth_user", JSON.stringify(user));
-      
-      window.postMessage({
-        type: "YUKT_AUTH_SUCCESS",
-        token: token,
-        user: user
-      }, "*");
-      
-      // Clean URL and redirect
-      window.history.replaceState({}, "", "/signup");
-      setTimeout(() => {
-         window.location.href = "/home";
-      }, 1000);
-    }
-  }, []);
+    if (!oauthToken) return;
+    const user = {
+      email: searchParams.get("user_email"),
+      name: searchParams.get("user_name"),
+      provider: searchParams.get("provider"),
+    };
+    setAuthSession(oauthToken, user);
+
+    window.postMessage(
+      { type: "YUKT_AUTH_SUCCESS", token: oauthToken, user },
+      window.location.origin
+    );
+
+    window.history.replaceState({}, "", "/signup");
+    const timer = window.setTimeout(() => {
+      window.location.assign("/home");
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [oauthToken, searchParams]);
 
   const handleGoogleSignup = () => {
     const redirectTo = encodeURIComponent(window.location.origin + "/signup");
     window.location.href = `${API_BASE}/api/auth/google/start?redirect_to=${redirectTo}`;
   };
 
+  const handleEmailSignup = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setErrorMsg(null);
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/signup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          full_name: fullName.trim() || undefined,
+          email,
+          password,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "Could not create account.");
+      }
+
+      setAuthSession(data.access_token, data.user);
+      setFormSuccess(true);
+      setTimeout(() => {
+        window.location.assign("/home");
+      }, 600);
+    } catch (error) {
+      setErrorMsg(
+        error instanceof Error ? error.message : "Could not create account right now."
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <div className={styles.pageWrapper}>
       <header className={styles.header}>
         <Link href="/" className={styles.logo}>
-          <span className={styles.logoIcon}>Y</span>
+          <Image src="/logo.png" alt="Yukt" width={28} height={28} className={styles.logoImg} />
           <span className={styles.logoText}>yukt</span>
         </Link>
       </header>
 
       <main className={styles.mainContent}>
-        {/* Left Panel */}
         <div className={styles.leftPanel}>
           <div className={styles.authCard}>
             <h1 className={styles.title}>Create Account</h1>
             <p className={styles.subtitle}>
-              Sync your <span className={styles.boldText}>work calendar</span> to start using Yukt
+              Start turning <span className={styles.boldText}>every meeting</span> into searchable notes and Notion tasks
             </p>
 
             {success && (
               <div className={styles.successMsg}>
-                Successfully authenticated. Redirecting...
+                Account ready! Redirecting to your workspace…
               </div>
             )}
+
+            {errorMsg && <div className={styles.errorMsg}>{errorMsg}</div>}
 
             {!success && (
               <>
                 <div className={styles.oauthGroup}>
-                  <button type="button" className={styles.oauthBtn} onClick={handleGoogleSignup}>
-                    <strong className={styles.iconColorGoogle}>G</strong>
-                    Continue with Google
+                  <button
+                    type="button"
+                    className={styles.oauthBtn}
+                    onClick={handleGoogleSignup}
+                  >
+                    <GoogleLogo />
+                    <span>Continue with Google</span>
                   </button>
-                  <button type="button" className={styles.oauthBtn}>
-                    <strong className={styles.iconColorMs}>#</strong>
-                    Continue with Microsoft
+                  <button
+                    type="button"
+                    className={styles.oauthBtn}
+                    onClick={() =>
+                      setErrorMsg("Microsoft sign-up is coming soon. Please use Google or email.")
+                    }
+                  >
+                    <MicrosoftLogo />
+                    <span>Continue with Microsoft</span>
                   </button>
                 </div>
-
-                <button type="button" className={styles.whyLink}>
-                  Why does Yukt need calendar access?
-                </button>
 
                 <div className={styles.divider}>
                   <span>OR</span>
                 </div>
 
-                <div className={styles.linkGroup}>
-                  <button type="button" className={styles.linkText}>Other ways to sign up</button>
-                  <span className={styles.plainText}>
-                    Already have a Yukt Account? <Link href="/signin" className={styles.linkText}>Sign in</Link>
-                  </span>
-                </div>
+                {showEmailForm ? (
+                  <form className={styles.emailForm} onSubmit={handleEmailSignup}>
+                    <input
+                      type="text"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Full name"
+                      className={styles.input}
+                      autoComplete="name"
+                    />
+                    <input
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="Work email"
+                      className={styles.input}
+                      autoComplete="email"
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Password (min. 6 characters)"
+                      className={styles.input}
+                      autoComplete="new-password"
+                    />
+                    <button type="submit" className={styles.submitBtn} disabled={loading}>
+                      {loading ? "Creating account…" : "Create free account"}
+                    </button>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    className={styles.linkText}
+                    onClick={() => setShowEmailForm(true)}
+                  >
+                    Sign up with email &amp; password
+                  </button>
+                )}
+
+                <p className={styles.switchText}>
+                  Already have an account?{" "}
+                  <Link href="/signin" className={styles.linkText}>
+                    Sign in
+                  </Link>
+                </p>
 
                 <p className={styles.footerText}>
-                  By using Yukt you agree to the <a href="#" className={styles.footerLink}>Terms of Service</a> and <a href="#" className={styles.footerLink}>Privacy Policy</a>
+                  By continuing, you agree to the Yukt Terms of Service and Privacy Policy.
                 </p>
               </>
             )}
           </div>
         </div>
 
-        {/* Right Panel */}
         <div className={styles.rightPanel}>
           <div className={styles.testimonialCard}>
             <div className={styles.authorInfo}>
@@ -116,18 +207,18 @@ export default function SignUp() {
               </div>
             </div>
             <p className={styles.quote}>
-              "Yukt has really boosted my confidence in my work because now I know that every user interview I conduct is stored somewhere for me always to look back to."
+              &ldquo;Yukt gave me total confidence in user interviews — every insight,
+              decision, and follow-up task is captured and searchable in seconds.&rdquo;
             </p>
           </div>
 
           <div className={styles.featuredSection}>
-            <div className={styles.featuredTitle}>Featured on:</div>
+            <div className={styles.featuredTitle}>Works with your workflow</div>
             <div className={styles.logoGrid}>
-              <span className={styles.pressLogo}>The New York Times</span>
-              <span className={styles.pressLogoSmall}>TechCrunch</span>
-              <span className={styles.pressLogoSmall}>FASTCOMPANY</span>
-              <span className={styles.pressLogoSmall}>WIRED</span>
-              <span className={styles.pressLogoSmall}>Mashable</span>
+              <span className={styles.pressLogoSmall}>Google Meet</span>
+              <span className={styles.pressLogoSmall}>Zoom</span>
+              <span className={styles.pressLogoSmall}>Notion</span>
+              <span className={styles.pressLogoSmall}>Chrome Extension</span>
             </div>
           </div>
         </div>

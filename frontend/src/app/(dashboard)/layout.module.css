@@ -3,11 +3,14 @@
   height: 100vh;
   width: 100vw;
   overflow: hidden;
+  background-color: #f6f8fc;
 }
 
 .mainContent {
   flex-grow: 1;
-  background-color: var(--background);
+  min-width: 0;
+  background-color: #f6f8fc;
+  color: #0f172a;
   overflow-y: auto;
   position: relative;
   display: flex;

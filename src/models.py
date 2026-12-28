@@ -103,6 +103,7 @@ class MeetingState(TypedDict, total=False):
     processing_mode: ProcessingMode
     client_credentials: Optional[dict[str, str]]
     title: Optional[str]
+    template: Optional[str]
     host: Optional[str]
     host_email: Optional[str]
     participants: list[Participant]
