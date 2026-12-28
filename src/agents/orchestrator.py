@@ -40,46 +40,88 @@ settings = get_settings()
 
 
 
+async def _update_job_status(meeting_id: str, status_str: str) -> None:
+    """Persist intermediate pipeline status updates so the dashboard stays live."""
+    clean_id = str(meeting_id or "").strip()
+    if not clean_id:
+        return
+    try:
+        from datetime import datetime
+        from sqlalchemy import select
+        from src.db.models import MeetingJob, get_session
+
+        session = await get_session()
+        async with session:
+            job = await session.scalar(
+                select(MeetingJob).where(MeetingJob.meeting_id == clean_id)
+            )
+            if job is not None:
+                job.status = status_str
+                job.updated_at = datetime.utcnow()
+                await session.commit()
+    except Exception as exc:
+        logger.debug("pipeline.status_update_failed", meeting_id=clean_id, status=status_str, error=str(exc))
+
+
 # Node: Transcription
 
 async def transcription_node(state: MeetingState) -> dict:
     """
     Decide which transcript to use:
-    - If batch audio available → run BatchTranscriber
+    - If batch audio (or pre-uploaded AssemblyAI URL) available → run BatchTranscriber
     - Merge with any live chunks collected during meeting
-    - Build raw_transcript string
+    - Build raw_transcript string; mark FAILED if no transcript is produced
     """
     meeting_id = state.get("meeting_id", "")
     audio_path = state.get("audio_file_path")
+    assemblyai_audio_url = state.get("assemblyai_audio_url")
     zoom_transcript_url = state.get("recording_url")  # repurposed field
     live_chunks = state.get("live_chunks_buffer") or []
+    errors = list(state.get("errors") or [])
 
+    await _update_job_status(meeting_id, MeetingStatus.TRANSCRIBING.value)
     logger.info(
         "node.transcription.start",
         meeting_id=meeting_id,
         has_audio=bool(audio_path),
+        has_preuploaded_url=bool(assemblyai_audio_url),
         live_chunks=len(live_chunks),
     )
 
     batch_chunks = []
-    if audio_path:
+    if audio_path or assemblyai_audio_url or zoom_transcript_url:
         try:
             batch_chunks = await batch_transcriber.transcribe(
                 audio_path=audio_path,
                 zoom_transcript_url=zoom_transcript_url,
+                assemblyai_audio_url=assemblyai_audio_url,
             )
         except Exception as e:
-            logger.error("node.transcription.batch_failed", error=str(e))
+            err_msg = str(e)
+            errors.append(f"Transcription failed: {err_msg}")
+            logger.error("node.transcription.batch_failed", meeting_id=meeting_id, error=err_msg)
 
     # Merge live + batch
     merged = merge_transcripts(live_chunks, batch_chunks)
-    raw_text = chunks_to_text(merged)
+    raw_text = chunks_to_text(merged).strip()
     transcript_language = batch_transcriber.last_detected_language
+
+    if not raw_text:
+        if not any("Transcription failed:" in err for err in errors):
+            errors.append("No speech detected in recording (empty transcript).")
+        return {
+            "transcript_chunks": merged,
+            "raw_transcript": "",
+            "transcript_language": transcript_language,
+            "errors": errors,
+            "status": MeetingStatus.FAILED,
+        }
 
     return {
         "transcript_chunks": merged,
         "raw_transcript": raw_text,
         "transcript_language": transcript_language,
+        "errors": errors,
         "status": MeetingStatus.PROCESSING,
     }
 
@@ -93,6 +135,7 @@ async def parallel_extraction_node(state: MeetingState) -> dict:
     ~3x faster than sequential.
     """
     meeting_id = state.get("meeting_id", "")
+    await _update_job_status(meeting_id, MeetingStatus.PROCESSING.value)
     logger.info("node.parallel_extraction.start", meeting_id=meeting_id)
 
     results = await asyncio.gather(
@@ -167,6 +210,7 @@ async def partial_summary_node(state: MeetingState) -> dict:
 
 async def notion_write_node(state: MeetingState) -> dict:
     """Write formatted output to Notion. Updates existing page if partial exists."""
+    await _update_job_status(state.get("meeting_id", ""), MeetingStatus.WRITING_NOTION.value)
     formatted = state.get("formatted_output")
     if not formatted:
         return {"errors": (state.get("errors") or []) + ["No formatted output to write"]}
@@ -273,6 +317,13 @@ def route_after_retrieval(state: MeetingState) -> Literal["transcribe", "extract
     return "transcribe"
 
 
+def route_after_transcription(state: MeetingState) -> Literal["extract", "fail"]:
+    """Stop the pipeline before LLM/Notion if transcription produced no text."""
+    if str(state.get("raw_transcript") or "").strip():
+        return "extract"
+    return "fail"
+
+
 # Build the LangGraph graph
 
 
@@ -299,7 +350,13 @@ def build_meeting_graph() -> StateGraph:
         {"transcribe": "transcription", "extract": "parallel_extraction"},
     )
 
-    graph.add_edge("transcription", "parallel_extraction")
+    # Conditional: abort with FAILED status instead of creating empty Notion pages
+    graph.add_conditional_edges(
+        "transcription",
+        route_after_transcription,
+        {"extract": "parallel_extraction", "fail": END},
+    )
+
     graph.add_edge("parallel_extraction", "formatter")
     graph.add_edge("formatter", "notion_writer")
     graph.add_edge("notion_writer", "memory_storage")
@@ -381,7 +438,7 @@ async def _persist_meeting_result(state: MeetingState) -> None:
 
             if summary is not None:
                 job.key_topics = list(summary.key_topics or [])
-                job.sentiment = summary.sentiment
+                job.sentiment = str(summary.sentiment)[:20] if summary.sentiment else None
                 job.tldr = summary.tldr
                 job.full_summary = summary.full_summary
 
@@ -423,6 +480,20 @@ async def _persist_meeting_result(state: MeetingState) -> None:
             await session.commit()
     except Exception as exc:
         logger.warning("pipeline.db_persist_failed", meeting_id=meeting_id, error=str(exc))
+
+    # Clean up ephemeral temp recording files once the job reaches a terminal state
+    audio_file_path = state.get("audio_file_path")
+    status_val = state.get("status")
+    status_str = status_val.value if hasattr(status_val, "value") else str(status_val or "")
+    if audio_file_path and status_str in {"completed", "failed"}:
+        try:
+            from pathlib import Path
+
+            p = Path(str(audio_file_path))
+            if p.parent == Path("/tmp/meeting_recordings") and p.exists():
+                p.unlink()
+        except OSError:
+            pass
 
 
 async def run_meeting_pipeline(initial_state: MeetingState) -> MeetingState:

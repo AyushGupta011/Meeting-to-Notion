@@ -61,8 +61,13 @@ from src.agents.extraction_agent import (
 from src.api.streaming import router as streaming_router
 from src.ingestion.meet_ingestion import GoogleMeetDrivePoller, ingest_manual_upload
 from src.ingestion.zoom_ingestion import router as zoom_router
-from src.app_queue.event_consumer import start_event_consumer
+from src.app_queue.event_consumer import (
+    dispatch_recording_locally,
+    get_consumer_stats,
+    start_event_consumer,
+)
 from src.app_queue.redis_manager import get_redis
+from src.transcription.pipeline import upload_audio_to_assemblyai
 from src.utils.logger import get_logger, setup_logging
 
 setup_logging()
@@ -71,12 +76,26 @@ settings = get_settings()
 
 # Background tasks handle
 _background_tasks: list[asyncio.Task] = []
+_consumer_task: Optional[asyncio.Task] = None
 _startup_status: dict[str, bool] = {
     "redis": False,
     "database": False,
     "consumer": False,
     "drive_poller": False,
 }
+_ASSEMBLYAI_PREUPLOAD_MAX_BYTES = 25 * 1024 * 1024
+
+
+def _is_consumer_alive() -> bool:
+    return _consumer_task is not None and not _consumer_task.done()
+
+
+def _iso_utc(value: Optional[datetime]) -> Optional[str]:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return f"{value.isoformat()}Z"
+    return value.isoformat()
 _startup_dependency_timeout_seconds = 20
 _jwt_algorithm = "HS256"
 _google_oauth_state_ttl_seconds = 600
@@ -587,12 +606,14 @@ async def lifespan(app: FastAPI):
         logger.warning("startup.database_skipped", reason="DATABASE_URL not configured")
 
     # Start event consumer worker only when Redis is ready
+    global _consumer_task
     if _startup_status["redis"]:
-        consumer_task = asyncio.create_task(start_event_consumer())
-        _background_tasks.append(consumer_task)
+        _consumer_task = asyncio.create_task(start_event_consumer())
+        _background_tasks.append(_consumer_task)
         _startup_status["consumer"] = True
         logger.info("worker.consumer.started")
     else:
+        _consumer_task = None
         _startup_status["consumer"] = False
         logger.warning("worker.consumer.skipped", reason="redis unavailable")
 
@@ -678,14 +699,29 @@ async def health_check():
     # Keep healthcheck fast and non-blocking for platform probes.
     redis_ok = _startup_status.get("redis", False)
     db_ok = _startup_status.get("database", False)
+    consumer_alive = _is_consumer_alive()
+    last_poll_at = None
+    if redis_ok:
+        try:
+            from src.app_queue.redis_manager import _redis_manager
+            if _redis_manager is not None:
+                last_poll_at = _redis_manager.last_poll_at
+        except Exception:
+            pass
+    stats = get_consumer_stats(last_poll_at=last_poll_at)
 
     return {
         "status": "ok",
         "redis": "connected" if redis_ok else "disconnected",
         "database": "connected" if db_ok else "disconnected",
         "env": settings.app_env,
-        "workers": len(_background_tasks),
-        "startup": _startup_status,
+        "workers": len([t for t in _background_tasks if not t.done()]),
+        "consumer_alive": consumer_alive,
+        "consumer": stats,
+        "startup": {
+            **_startup_status,
+            "consumer": consumer_alive,
+        },
     }
 
 
@@ -1498,8 +1534,8 @@ def _serialize_meeting_job(job: MeetingJob, is_live: bool = False) -> dict:
         "template_label": template_cfg["label"],
         "status": job.status or "unknown",
         "is_live": is_live,
-        "start_time": job.start_time.isoformat() if job.start_time else None,
-        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+        "start_time": _iso_utc(job.start_time),
+        "completed_at": _iso_utc(job.completed_at),
         "duration_minutes": job.duration_minutes,
         "tldr": job.tldr,
         "sentiment": job.sentiment,
@@ -2020,6 +2056,127 @@ async def delete_meeting(
     return {"deleted": True, "meeting_id": meeting_id}
 
 
+async def _save_upload_to_temp(file: UploadFile, default_filename: str) -> tuple[str, int]:
+    """Stream an upload to /tmp/meeting_recordings in 1 MB chunks to avoid OOM."""
+    Path("/tmp/meeting_recordings").mkdir(parents=True, exist_ok=True)
+    suffix = Path(file.filename or default_filename).suffix
+    fd, tmp_name = tempfile.mkstemp(dir="/tmp/meeting_recordings", suffix=suffix)
+    os.close(fd)
+
+    total_bytes = 0
+    try:
+        async with aiofiles.open(tmp_name, "wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                await f.write(chunk)
+    except Exception:
+        try:
+            os.remove(tmp_name)
+        except OSError:
+            pass
+        raise
+
+    if total_bytes <= 0:
+        try:
+            os.remove(tmp_name)
+        except OSError:
+            pass
+        raise HTTPException(status_code=400, detail="Uploaded recording is empty.")
+
+    return tmp_name, total_bytes
+
+
+async def _enqueue_uploaded_recording(
+    *,
+    file_path: str,
+    total_bytes: int,
+    title: str,
+    meeting_id: Optional[str],
+    host_email: Optional[str],
+    template: str,
+    client_credentials: Optional[dict] = None,
+) -> str:
+    """
+    Pre-upload small/medium recordings to AssemblyAI for restart durability,
+    persist MeetingJob(status='queued') first, then dispatch via Redis (with
+    direct in-process fallback if the consumer isn't alive or Redis fails).
+    """
+    import uuid
+    from src.models import MeetingSource
+
+    mid = meeting_id or f"manual_{uuid.uuid4().hex[:8]}"
+    normalized_template = normalize_template_id(template)
+
+    assemblyai_audio_url: Optional[str] = None
+    if settings.assemblyai_api_key and total_bytes <= _ASSEMBLYAI_PREUPLOAD_MAX_BYTES:
+        try:
+            assemblyai_audio_url = await upload_audio_to_assemblyai(
+                file_path,
+                timeout_seconds=25.0,
+            )
+            logger.info("ingestion.assemblyai_preupload_ok", meeting_id=mid, bytes=total_bytes)
+        except Exception as exc:
+            logger.warning(
+                "ingestion.assemblyai_preupload_failed",
+                meeting_id=mid,
+                error=str(exc),
+            )
+
+    # Persist initial row BEFORE publishing so worker status updates always find it.
+    await _persist_initial_meeting_job(
+        meeting_id=mid,
+        title=title,
+        source="manual",
+        host_email=host_email,
+        audio_file_path=file_path,
+        template=normalized_template,
+    )
+
+    fallback_payload: dict = {
+        "source": MeetingSource.MANUAL.value,
+        "audio_file_path": file_path,
+        "title": title,
+        "template": normalized_template,
+        "start_time": _utc_now().isoformat(),
+    }
+    if assemblyai_audio_url:
+        fallback_payload["assemblyai_audio_url"] = assemblyai_audio_url
+    if host_email:
+        fallback_payload["host_email"] = host_email
+    if client_credentials:
+        fallback_payload["client_credentials"] = client_credentials
+
+    if _is_consumer_alive():
+        try:
+            await ingest_manual_upload(
+                file_path=file_path,
+                title=title,
+                meeting_id=mid,
+                client_credentials=client_credentials,
+                host_email=host_email,
+                template=normalized_template,
+                assemblyai_audio_url=assemblyai_audio_url,
+            )
+            return mid
+        except Exception as exc:
+            logger.warning(
+                "ingestion.redis_publish_failed_using_local_fallback",
+                meeting_id=mid,
+                error=str(exc),
+            )
+    else:
+        logger.warning(
+            "ingestion.consumer_not_alive_using_local_fallback",
+            meeting_id=mid,
+        )
+
+    await dispatch_recording_locally(mid, fallback_payload)
+    return mid
+
+
 #Manual upload endpoint (for testing + Google Meet workaround)
 
 @app.post("/api/upload", tags=["ingestion"])
@@ -2049,40 +2206,18 @@ async def upload_recording(
             detail=f"Unsupported file type: {file.content_type}. Allowed: mp4, m4a, mp3, wav, webm",
         )
 
-    Path("/tmp/meeting_recordings").mkdir(parents=True, exist_ok=True)
+    tmp_name, total_bytes = await _save_upload_to_temp(file, "recording.mp4")
 
-    # Save to temp directory
-    suffix = Path(file.filename or "recording.mp4").suffix
-    fd, tmp_name = tempfile.mkstemp(
-        dir="/tmp/meeting_recordings",
-        suffix=suffix,
-    )
-    os.close(fd)
-
-    content = await file.read()
-    async with aiofiles.open(tmp_name, "wb") as f:
-        await f.write(content)
-
-    normalized_template = normalize_template_id(template)
-
-    # Push to queue
-    mid = await ingest_manual_upload(
+    mid = await _enqueue_uploaded_recording(
         file_path=tmp_name,
+        total_bytes=total_bytes,
         title=title,
         meeting_id=meeting_id,
         host_email=user_email,
-        template=normalized_template,
-    )
-    await _persist_initial_meeting_job(
-        meeting_id=mid,
-        title=title,
-        source="manual",
-        host_email=user_email,
-        audio_file_path=tmp_name,
-        template=normalized_template,
+        template=template,
     )
 
-    logger.info("api.upload", meeting_id=mid, filename=file.filename, bytes=len(content), user_email=user_email)
+    logger.info("api.upload", meeting_id=mid, filename=file.filename, bytes=total_bytes, user_email=user_email)
     return {
         "meeting_id": mid,
         "status": "queued",
@@ -2152,23 +2287,11 @@ async def upload_recording_from_extension(
             detail=f"Unsupported file type: {file.content_type}. Allowed: mp4, m4a, mp3, wav, webm",
         )
 
-    Path("/tmp/meeting_recordings").mkdir(parents=True, exist_ok=True)
-
-    suffix = Path(file.filename or "meeting_capture.webm").suffix
-    fd, tmp_name = tempfile.mkstemp(
-        dir="/tmp/meeting_recordings",
-        suffix=suffix,
-    )
-    os.close(fd)
-
-    content = await file.read()
-    async with aiofiles.open(tmp_name, "wb") as f:
-        await f.write(content)
+    tmp_name, total_bytes = await _save_upload_to_temp(file, "meeting_capture.webm")
 
     notion_access_token = _clean_optional_header(notion_access_token)
     notion_meetings_db_id = _clean_optional_header(notion_meetings_db_id)
     notion_tasks_db_id = _clean_optional_header(notion_tasks_db_id)
-
 
     client_credentials = {}
     if notion_access_token:
@@ -2178,23 +2301,14 @@ async def upload_recording_from_extension(
     if notion_tasks_db_id:
         client_credentials["notion_tasks_db_id"] = notion_tasks_db_id
 
-    normalized_template = normalize_template_id(template)
-
-    mid = await ingest_manual_upload(
+    mid = await _enqueue_uploaded_recording(
         file_path=tmp_name,
+        total_bytes=total_bytes,
         title=title,
         meeting_id=meeting_id,
-        client_credentials=client_credentials,
         host_email=user_email,
-        template=normalized_template,
-    )
-    await _persist_initial_meeting_job(
-        meeting_id=mid,
-        title=title,
-        source="manual",
-        host_email=user_email,
-        audio_file_path=tmp_name,
-        template=normalized_template,
+        template=template,
+        client_credentials=client_credentials or None,
     )
 
     if user is not None:
@@ -2210,7 +2324,7 @@ async def upload_recording_from_extension(
         "api.extension_upload",
         meeting_id=mid,
         filename=file.filename,
-        bytes=len(content),
+        bytes=total_bytes,
         source_url=source_url,
         user_email=user_email,
         subscription_plan=user.subscription_plan if user else "unknown",
@@ -2244,10 +2358,14 @@ async def ai_chat(payload: ChatRequestPayload, authorization: Optional[str] = He
     from src.agents.extraction_agent import _llm_call
     import asyncio
     
-    # Retrieve context scoped strictly to the authenticated user
+    # Retrieve context scoped strictly to the authenticated user (non-fatal if memory DB is unavailable)
     loop = asyncio.get_event_loop()
-    results = await loop.run_in_executor(None, _retrieve_context, message, "", user.email)
-    
+    results = None
+    try:
+        results = await loop.run_in_executor(None, _retrieve_context, message, "", user.email)
+    except Exception as exc:
+        logger.warning("api.chat_memory_unavailable", error=str(exc))
+
     context = ""
     sources = []
     if results:
@@ -2274,9 +2392,12 @@ User: {message}"""
     try:
         reply = await _llm_call(system_prompt, user_prompt, max_tokens=1000)
         return {"reply": reply, "context_used": bool(context), "sources": sources}
+    except ValueError as e:
+        logger.error("api.chat_config_error", error=str(e))
+        raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:
-        logger.error("api.chat_failed", error=str(e))
-        raise HTTPException(status_code=500, detail="Failed to generate AI response")
+        logger.error("api.chat_failed", error=str(e), exc_type=type(e).__name__)
+        raise HTTPException(status_code=500, detail="Failed to generate AI response. Check LLM API key and model in Render logs.")
 
 
 #Simulate Zoom webhook (for testing)

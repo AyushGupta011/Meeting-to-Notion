@@ -49,8 +49,8 @@ def _get_field(obj: Any, key: str, default: Any = None) -> Any:
     return getattr(obj, key, default)
 
 
-def _get_index() -> Any:
-    """Return a cached Pinecone Index client, or None if unconfigured."""
+def _get_index(create_if_missing: bool = True) -> Any:
+    """Return a cached Pinecone Index client, or None if unconfigured/missing."""
     global _pinecone_client, _pinecone_index, _pinecone_unavailable_logged
 
     if _pinecone_index is not None:
@@ -70,6 +70,8 @@ def _get_index() -> Any:
 
     index_name = str(settings.pinecone_index_name or "yukt-meeting-memory").strip()
     if not _pinecone_client.has_index(index_name):
+        if not create_if_missing:
+            return None
         logger.info(
             "memory.pinecone_creating_index",
             index_name=index_name,
@@ -150,7 +152,11 @@ def _retrieve_context(
     user_email: Optional[str] = None,
     top_k: int = 5,
 ) -> Optional[dict]:
-    index = _get_index()
+    try:
+        index = _get_index(create_if_missing=False)
+    except Exception as e:
+        logger.warning("memory.pinecone_init_failed", error=str(e))
+        return None
     if index is None:
         return None
 
@@ -169,11 +175,15 @@ def _retrieve_context(
     if metadata_filter:
         query_payload["filter"] = metadata_filter
 
-    response = index.search(
-        namespace=settings.pinecone_namespace,
-        query=query_payload,
-        fields=_RECORD_FIELDS,
-    )
+    try:
+        response = index.search(
+            namespace=settings.pinecone_namespace,
+            query=query_payload,
+            fields=_RECORD_FIELDS,
+        )
+    except Exception as e:
+        logger.warning("memory.pinecone_search_failed", error=str(e))
+        return None
 
     result_obj = _get_field(response, "result")
     hits = _get_field(result_obj, "hits") if result_obj is not None else []
@@ -299,7 +309,7 @@ Action items: {'; '.join(a.description for a in action_items)}"""
 
 
 def _store_memory(record: dict[str, Any]) -> bool:
-    index = _get_index()
+    index = _get_index(create_if_missing=True)
     if index is None:
         return False
     index.upsert_records(
@@ -326,7 +336,7 @@ async def delete_meeting_memory(meeting_id: str) -> None:
 
 
 def _delete_memory(meeting_id: str) -> bool:
-    index = _get_index()
+    index = _get_index(create_if_missing=False)
     if index is None:
         return False
     index.delete(ids=[meeting_id], namespace=settings.pinecone_namespace)

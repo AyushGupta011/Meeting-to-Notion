@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = Field("", alias="GEMINI_API_KEY")
     gemini_base_url: str = Field("https://generativelanguage.googleapis.com/v1beta/openai", alias="GEMINI_BASE_URL")
     openai_api_key: str = Field("", alias="OPENAI_API_KEY")
-    llm_model: str = Field("llama-3.3-70b-versatile", alias="LLM_MODEL")
+    llm_model: str = Field("openai/gpt-oss-120b", alias="LLM_MODEL")
     llm_temperature: float = Field(0.2, alias="LLM_TEMPERATURE")
     llm_max_concurrent_calls: int = Field(5, alias="LLM_MAX_CONCURRENT_CALLS")
 

@@ -7,6 +7,7 @@ multiple workers running.
 
 import asyncio
 import json
+from datetime import datetime
 from typing import Any, AsyncIterator, Optional
 
 import redis.asyncio as aioredis
@@ -24,21 +25,38 @@ class RedisStreamManager:
 
     def __init__(self) -> None:
         self._client: Optional[aioredis.Redis] = None
+        self.last_poll_at: Optional[str] = None
 
     async def connect(self) -> None:
+        socket_timeout = max(45.0, (settings.redis_block_ms / 1000.0) + 15.0)
         self._client = aioredis.from_url(
             settings.redis_url,
             encoding="utf-8",
             decode_responses=True,
             max_connections=20,
+            socket_connect_timeout=10,
+            socket_timeout=socket_timeout,
+            socket_keepalive=True,
+            health_check_interval=30,
+            retry_on_timeout=True,
         )
         await self._client.ping()
         from urllib.parse import urlparse
 
         parsed = urlparse(settings.redis_url)
         safe_target = f"{parsed.scheme}://{parsed.hostname or ''}:{parsed.port or ''}"
-        logger.info("redis.connected", target=safe_target)
+        logger.info("redis.connected", target=safe_target, socket_timeout=socket_timeout)
         await self._ensure_consumer_groups()
+
+    async def reconnect(self) -> None:
+        """Close any stale connection pool and establish a fresh Redis connection."""
+        if self._client is not None:
+            try:
+                await self._client.aclose()
+            except Exception:
+                pass
+            self._client = None
+        await self.connect()
 
     async def disconnect(self) -> None:
         if self._client:
@@ -124,46 +142,64 @@ class RedisStreamManager:
         consumer_name: str,
         batch_size: int = 10,
         block_ms: Optional[int] = None,
+        stale_idle_ms: int = 120_000,
     ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
         """
         Yields (msg_id, parsed_message) tuples.
         Caller must call ack_message() after successful processing.
-        Starts from pending (unacked) messages first, then new ones.
+        Recovers pending messages from this consumer immediately and claims stale
+        unacked messages left behind by crashed/restarted workers.
         """
         effective_block_ms = (
             settings.redis_block_ms if block_ms is None else block_ms
         )
-        # First: process any pending messages (recovered from crash)
+        # First: recover pending messages across ALL consumers in the group
+        # so events abandoned by previous random-UUID workers are reclaimed.
         pending = await self.client.xpending_range(
             settings.redis_stream_meeting_events,
             settings.redis_consumer_group,
             min="-",
             max="+",
             count=100,
-            consumername=consumer_name,
         )
         if pending:
-            logger.info("redis.recovering_pending", count=len(pending), consumer=consumer_name)
+            recovered = 0
             for p in pending:
+                owner = p.get("consumer")
+                idle_ms = int(p.get("time_since_delivered") or 0)
+                min_idle = 5_000 if owner == consumer_name else stale_idle_ms
+                if idle_ms < min_idle:
+                    continue
                 msgs = await self.client.xclaim(
                     settings.redis_stream_meeting_events,
                     settings.redis_consumer_group,
                     consumer_name,
-                    min_idle_time=5000,
+                    min_idle_time=min_idle,
                     message_ids=[p["message_id"]],
                 )
                 for msg_id, data in msgs:
+                    recovered += 1
                     yield msg_id, self._parse_message(data)
+            if recovered:
+                logger.info("redis.recovering_pending", count=recovered, consumer=consumer_name)
 
         # Then: consume new messages
         while True:
-            results = await self.client.xreadgroup(
-                groupname=settings.redis_consumer_group,
-                consumername=consumer_name,
-                streams={settings.redis_stream_meeting_events: ">"},
-                count=batch_size,
-                block=effective_block_ms,
-            )
+            try:
+                results = await self.client.xreadgroup(
+                    groupname=settings.redis_consumer_group,
+                    consumername=consumer_name,
+                    streams={settings.redis_stream_meeting_events: ">"},
+                    count=batch_size,
+                    block=effective_block_ms,
+                )
+            except aioredis.ResponseError as exc:
+                if "NOGROUP" in str(exc):
+                    logger.warning("redis.nogroup_recreating", stream=settings.redis_stream_meeting_events)
+                    await self._ensure_consumer_groups()
+                    continue
+                raise
+            self.last_poll_at = datetime.utcnow().isoformat() + "Z"
             if not results:
                 await asyncio.sleep(0.1)
                 continue

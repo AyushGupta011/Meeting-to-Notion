@@ -136,6 +136,37 @@ export default function MeetingDetailPage() {
     };
   }, [meetingId]);
 
+  useEffect(() => {
+    const activeStatuses = new Set(["queued", "ingesting", "transcribing", "processing", "writing_notion"]);
+    if (!meeting?.meeting_id || !activeStatuses.has(meeting.status)) {
+      return;
+    }
+    const token = getAuthToken();
+    if (!token) return;
+
+    let cancelled = false;
+    const poll = () => {
+      fetch(`${API_BASE}/api/meetings/${encodeURIComponent(meeting.meeting_id)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: MeetingDetail | null) => {
+          if (!cancelled && data) {
+            setMeeting(data);
+          }
+        })
+        .catch(() => {
+          /* retry on next interval */
+        });
+    };
+
+    const timer = window.setInterval(poll, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [meeting?.meeting_id, meeting?.status]);
+
   const handleCopyMarkdown = async () => {
     if (!meeting) return;
     try {

@@ -114,6 +114,7 @@ class MeetingState(TypedDict, total=False):
     #Raw data
     recording_url: Optional[str]        # Zoom cloud / Drive URL
     audio_file_path: Optional[str]      # local path after download
+    assemblyai_audio_url: Optional[str] # durable pre-uploaded AssemblyAI URL
     raw_transcript: Optional[str]       # full flat text
     transcript_language: Optional[str]  # detected language code (hi/en/auto)
     transcript_chunks: list[TranscriptChunk]

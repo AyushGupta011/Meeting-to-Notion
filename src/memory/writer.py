@@ -114,18 +114,13 @@ class NotionWriterAgent:
 
         properties = self._build_meeting_properties(data, title)
         
-        # Fetch the database schema and filter out properties that don't exist
+        # Fetch the database schema and filter/adapt properties so any custom title
+        # column name (e.g. "Title", "Meeting") or mismatched column types don't 400.
         try:
             db_info = await self._api_get(f"/databases/{db_id}", token)
-            existing_props = set(db_info.get("properties", {}).keys())
-            # Always keep "Name" (title property) — it always exists
-            properties = {
-                k: v for k, v in properties.items()
-                if k in existing_props or k == "Name"
-            }
+            properties = _align_properties_to_schema(properties, db_info.get("properties", {}), title)
         except Exception as e:
             logger.warning("notion.schema_fetch_failed", error=str(e), db_id=db_id)
-            # If we can't fetch schema, only send the title to be safe
             properties = {"Name": properties.get("Name", {"title": [{"text": {"content": title[:2000]}}]})}
 
         children = self._build_meeting_body(data)
@@ -225,14 +220,11 @@ class NotionWriterAgent:
                 _quote_block(task["context"]),
             ]
 
-        # Filter properties against actual DB schema
+        # Align task properties (including custom title column name & types) against DB schema
+        task_title = task.get("description", "Untitled task")[:2000]
         try:
             db_info = await self._api_get(f"/databases/{db_id}", token)
-            existing_props = set(db_info.get("properties", {}).keys())
-            properties = {
-                k: v for k, v in properties.items()
-                if k in existing_props or k == "Name"
-            }
+            properties = _align_properties_to_schema(properties, db_info.get("properties", {}), task_title)
         except Exception as e:
             logger.warning("notion.task_schema_fetch_failed", error=str(e))
             properties = {"Name": properties["Name"]}
@@ -538,6 +530,42 @@ def _chunk_text_for_notion(text: str, max_len: int = 1800) -> list[str]:
         parts.append(current)
 
     return parts
+
+
+def _align_properties_to_schema(
+    properties: dict[str, Any],
+    schema: dict[str, Any],
+    fallback_title: str,
+) -> dict[str, Any]:
+    """
+    Match outgoing Notion page properties to the target database schema:
+    - Always map the title payload to the DB's real title property name
+      (not hardcoded "Name", since Notion DBs may name it "Title", "Meeting", etc.).
+    - Drop optional properties that don't exist or whose Notion type differs.
+    """
+    if not schema:
+        return {"Name": properties.get("Name", {"title": [{"text": {"content": fallback_title[:2000]}}]}) }
+
+    title_prop_name = next(
+        (name for name, meta in schema.items() if isinstance(meta, dict) and meta.get("type") == "title"),
+        "Name",
+    )
+    title_value = properties.get("Name") or {
+        "title": [{"text": {"content": fallback_title[:2000]}}]
+    }
+
+    aligned: dict[str, Any] = {title_prop_name: title_value}
+    for prop_name, prop_val in properties.items():
+        if prop_name == "Name" or prop_name == title_prop_name:
+            continue
+        meta = schema.get(prop_name)
+        if not isinstance(meta, dict):
+            continue
+        expected_type = meta.get("type")
+        if expected_type and expected_type in prop_val:
+            aligned[prop_name] = prop_val
+
+    return aligned
 
 
 #Date parser

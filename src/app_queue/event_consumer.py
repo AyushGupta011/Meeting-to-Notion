@@ -25,7 +25,7 @@ from src.models import (
     ProcessingMode,
     TranscriptChunk,
 )
-from src.app_queue.redis_manager import get_redis
+from src.app_queue.redis_manager import RedisStreamManager, get_redis
 from src.transcription.pipeline import DeepgramLiveTranscriber
 from src.utils.logger import get_logger
 
@@ -36,50 +36,123 @@ settings = get_settings()
 # In production: replace with Redis HASH for multi-worker support
 _live_sessions: dict[str, MeetingState] = {}
 _live_transcribers: dict[str, DeepgramLiveTranscriber] = {}
+_background_pipeline_tasks: set[asyncio.Task] = set()
+_active_meeting_ids: set[str] = set()
+_pipeline_semaphore = asyncio.Semaphore(3)
+
+_consumer_restarts = 0
+_last_consumer_error: Optional[str] = None
+_last_event_at: Optional[str] = None
+_consumer_running = False
 
 CONSUMER_NAME = f"worker-{uuid.uuid4().hex[:8]}"
 
+
+def get_consumer_stats(last_poll_at: Optional[str] = None) -> dict[str, Any]:
+    """Expose runtime consumer health for /health diagnostics."""
+    return {
+        "consumer_running": _consumer_running,
+        "consumer_name": CONSUMER_NAME,
+        "active_pipelines": len(_active_meeting_ids),
+        "restarts": _consumer_restarts,
+        "last_error": _last_consumer_error,
+        "last_event_at": _last_event_at,
+        "last_poll_at": last_poll_at,
+    }
+
+
+def _track_task(task: asyncio.Task) -> None:
+    _background_pipeline_tasks.add(task)
+    task.add_done_callback(_background_pipeline_tasks.discard)
 
 
 # Main consumer loop
 async def start_event_consumer() -> None:
     """
     Main loop: read from Redis → dispatch to handlers.
-    Runs forever — designed to be started as asyncio background task.
+    Automatically reconnects on transient Redis / TLS disconnects so the worker
+    never silently dies while the API stays up.
     """
-    redis = await get_redis()
-    logger.info("consumer.started", consumer_name=CONSUMER_NAME)
+    global _consumer_restarts, _last_consumer_error, _last_event_at, _consumer_running
+    backoff = 1.0
+    redis: Optional[RedisStreamManager] = None
+    _consumer_running = True
 
-    async for msg_id, message in redis.consume_meeting_events(
-        consumer_name=CONSUMER_NAME,
-        batch_size=5,
-    ):
-        try:
-            event_type = message.get("event_type", "")
-            meeting_id = message.get("meeting_id", "")
-            payload = message.get("payload", {})
+    try:
+        while True:
+            try:
+                if redis is None:
+                    redis = await get_redis()
+                logger.info("consumer.started", consumer_name=CONSUMER_NAME)
 
-            if isinstance(payload, str):
-                payload = json.loads(payload)
+                async for msg_id, message in redis.consume_meeting_events(
+                    consumer_name=CONSUMER_NAME,
+                    batch_size=5,
+                ):
+                    backoff = 1.0
+                    _last_event_at = datetime.utcnow().isoformat() + "Z"
+                    try:
+                        event_type = message.get("event_type", "")
+                        meeting_id = message.get("meeting_id", "")
+                        payload = message.get("payload", {})
 
-            logger.info(
-                "consumer.event_received",
-                event_type=event_type,
-                meeting_id=meeting_id,
-                consumer=CONSUMER_NAME,
-            )
+                        if isinstance(payload, str):
+                            payload = json.loads(payload)
 
-            await dispatch_event(event_type, meeting_id, payload)
-            await redis.ack_message(settings.redis_stream_meeting_events, msg_id)
+                        logger.info(
+                            "consumer.event_received",
+                            event_type=event_type,
+                            meeting_id=meeting_id,
+                            msg_id=msg_id,
+                            consumer=CONSUMER_NAME,
+                        )
 
-        except Exception as e:
-            logger.error(
-                "consumer.event_failed",
-                msg_id=msg_id,
-                error=str(e),
-                exc_info=True,
-            )
-            # Don't ack — will be re-delivered after timeout
+                        # Defer ACK for recording.completed until the pipeline finishes
+                        # so restarts/OOMs don't permanently drop queued jobs.
+                        if event_type == "recording.completed":
+                            await _on_recording_completed(
+                                meeting_id,
+                                payload,
+                                redis=redis,
+                                msg_id=msg_id,
+                            )
+                        else:
+                            await dispatch_event(event_type, meeting_id, payload)
+                            await redis.ack_message(settings.redis_stream_meeting_events, msg_id)
+
+                    except Exception as e:
+                        logger.error(
+                            "consumer.event_failed",
+                            msg_id=msg_id,
+                            error=str(e),
+                            exc_info=True,
+                        )
+                        # Don't ack — will be reclaimed after idle timeout
+
+            except asyncio.CancelledError:
+                logger.info("consumer.cancelled", consumer_name=CONSUMER_NAME)
+                raise
+            except Exception as exc:
+                _consumer_restarts += 1
+                _last_consumer_error = f"{type(exc).__name__}: {exc}"
+                logger.error(
+                    "consumer.loop_error_reconnecting",
+                    error=_last_consumer_error,
+                    restarts=_consumer_restarts,
+                    backoff_seconds=backoff,
+                    exc_info=True,
+                )
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2.0, 30.0)
+                try:
+                    if redis is None:
+                        redis = await get_redis()
+                    await redis.reconnect()
+                except Exception as reconnect_exc:
+                    _last_consumer_error = f"reconnect {type(reconnect_exc).__name__}: {reconnect_exc}"
+                    logger.warning("consumer.reconnect_failed", error=_last_consumer_error)
+    finally:
+        _consumer_running = False
 
 
 # Event dispatcher
@@ -158,13 +231,33 @@ async def _on_meeting_ended(meeting_id: str, payload: dict) -> None:
             _live_sessions[meeting_id]["duration_minutes"] = duration / 60.0
 
 
-async def _on_recording_completed(meeting_id: str, payload: dict) -> None:
+async def dispatch_recording_locally(meeting_id: str, payload: dict[str, Any]) -> None:
+    """Fallback entry point when Redis is unavailable or consumer is down."""
+    await _on_recording_completed(meeting_id, payload, redis=None, msg_id=None)
+
+
+async def _on_recording_completed(
+    meeting_id: str,
+    payload: dict,
+    redis: Optional[RedisStreamManager] = None,
+    msg_id: Optional[str] = None,
+) -> None:
     """
     Recording is ready — run the full hybrid pipeline.
     Merge live chunks (if any) with batch transcript.
     """
+    if meeting_id in _active_meeting_ids:
+        logger.info("pipeline.duplicate_skipped", meeting_id=meeting_id, msg_id=msg_id)
+        if redis is not None and msg_id is not None:
+            try:
+                await redis.ack_message(settings.redis_stream_meeting_events, msg_id)
+            except Exception:
+                pass
+        return
+
     source_str = payload.get("source", MeetingSource.ZOOM)
     source = MeetingSource(source_str) if isinstance(source_str, str) else source_str
+    host_email = str(payload.get("host_email") or "")
 
     # Get existing session or create fresh one
     existing_state = _live_sessions.get(meeting_id, {})
@@ -178,17 +271,18 @@ async def _on_recording_completed(meeting_id: str, payload: dict) -> None:
         "processing_mode": ProcessingMode.HYBRID,
         "title": payload.get("title") or existing_state.get("title", "Meeting"),
         "template": payload.get("template") or existing_state.get("template") or "general",
-        "host": payload.get("host_email", "").split("@")[0] or existing_state.get("host", ""),
-        "host_email": payload.get("host_email", "") or existing_state.get("host_email", ""),
+        "host": host_email.split("@")[0] if host_email else existing_state.get("host", ""),
+        "host_email": host_email or existing_state.get("host_email", ""),
         "client_credentials": payload.get("client_credentials", existing_state.get("client_credentials", {})),
         "audio_file_path": payload.get("audio_file_path"),
+        "assemblyai_audio_url": payload.get("assemblyai_audio_url"),
         "recording_url": payload.get("transcript_url") or payload.get("audio_url"),
         "start_time": _parse_dt(payload.get("start_time")) or existing_state.get("start_time"),
         "duration_minutes": (payload.get("duration", 0) or 0) / 60.0 or existing_state.get("duration_minutes", 0),
         "live_chunks_buffer": live_chunks,
         "notion_page_id": notion_page_id,
         "status": MeetingStatus.TRANSCRIBING,
-        "errors": existing_state.get("errors", []),
+        "errors": list(existing_state.get("errors", [])),
         "retry_count": existing_state.get("retry_count", 0),
         "is_partial": False,
         "action_items": [],
@@ -203,16 +297,21 @@ async def _on_recording_completed(meeting_id: str, payload: dict) -> None:
     if payload.get("_test_transcript"):
         state["raw_transcript"] = payload["_test_transcript"]
 
+    _active_meeting_ids.add(meeting_id)
+    _live_sessions[meeting_id] = state
+
     logger.info(
         "pipeline.triggered",
         meeting_id=meeting_id,
         live_chunks=len(live_chunks),
         has_audio=bool(state.get("audio_file_path")),
+        has_preuploaded_url=bool(state.get("assemblyai_audio_url")),
         source=source,
     )
 
-    # Run full pipeline asynchronously (non-blocking)
-    asyncio.create_task(_run_and_cleanup(meeting_id, state))
+    # Run full pipeline asynchronously with strong task reference and deferred ACK
+    task = asyncio.create_task(_run_and_cleanup(meeting_id, state, redis=redis, msg_id=msg_id))
+    _track_task(task)
 
 
 async def _on_participant_joined(meeting_id: str, payload: dict) -> None:
@@ -281,12 +380,37 @@ async def _run_partial_update(meeting_id: str) -> None:
         logger.error("partial_update.failed", meeting_id=meeting_id, error=str(e))
 
 
-async def _run_and_cleanup(meeting_id: str, state: MeetingState) -> None:
-    """Run full pipeline then clean up in-memory session."""
+async def _run_and_cleanup(
+    meeting_id: str,
+    state: MeetingState,
+    redis: Optional[RedisStreamManager] = None,
+    msg_id: Optional[str] = None,
+) -> None:
+    """Run full pipeline (bounded concurrency), clean up session, then ACK Redis."""
+    cancelled = False
     try:
-        await run_meeting_pipeline(state)
+        async with _pipeline_semaphore:
+            await run_meeting_pipeline(state)
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
+    except Exception as exc:
+        logger.error("pipeline.task_failed", meeting_id=meeting_id, error=str(exc), exc_info=True)
     finally:
+        _active_meeting_ids.discard(meeting_id)
         _live_sessions.pop(meeting_id, None)
+        # Only ACK when processing actually ended; leave pending on cancellation
+        # so the restarted worker can reclaim it.
+        if not cancelled and redis is not None and msg_id is not None:
+            try:
+                await redis.ack_message(settings.redis_stream_meeting_events, msg_id)
+            except Exception as ack_exc:
+                logger.warning(
+                    "consumer.deferred_ack_failed",
+                    meeting_id=meeting_id,
+                    msg_id=msg_id,
+                    error=str(ack_exc),
+                )
         logger.info("session.cleaned", meeting_id=meeting_id)
 
 

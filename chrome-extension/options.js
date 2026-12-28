@@ -331,15 +331,9 @@ async function startGoogleLogin() {
   statusEl.textContent = "Google sign-in opened in a new tab. Complete sign-in to continue.";
 }
 
-function applyMode(values) {
-  const apiBaseUrl = normalizeApiBase(values.apiBaseUrl);
-  const productionMode = isProductionApiBaseUrl(apiBaseUrl);
-
-  if (productionMode) {
-    editableSettingsEl.classList.add("hidden");
-    return;
-  }
-
+function applyMode(_values) {
+  // Always keep Developer settings accessible so users can update API Base URL
+  // when migrating backends (e.g. Railway -> Render).
   editableSettingsEl.classList.remove("hidden");
 }
 
@@ -832,7 +826,7 @@ document.getElementById("save-notion-dbs-btn")?.addEventListener("click", async 
     const token = String(values.authToken || "").trim();
 
     if (apiBaseUrl && token) {
-      await fetch(`${apiBaseUrl}/api/auth/notion/set-databases`, {
+      const saveResp = await fetch(`${apiBaseUrl}/api/auth/notion/set-databases`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -843,6 +837,10 @@ document.getElementById("save-notion-dbs-btn")?.addEventListener("click", async 
           notion_tasks_db_id: tasksDbId,
         }),
       });
+      if (!saveResp.ok) {
+        const errBody = await saveResp.json().catch(() => ({}));
+        throw new Error(errBody?.detail || `Server returned ${saveResp.status}`);
+      }
     }
 
     statusEl.textContent = "Notion databases saved successfully!";

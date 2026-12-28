@@ -19,7 +19,7 @@ from typing import AsyncIterator, Optional
 from urllib.parse import urlencode
 
 import httpx
-from tenacity import RetryError, retry, stop_after_attempt, wait_exponential
+from tenacity import RetryError, retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from src.config import get_settings
 from src.models import TranscriptChunk
@@ -28,6 +28,65 @@ from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
 settings = get_settings()
+
+
+def _is_retryable_transcription_error(exc: BaseException) -> bool:
+    """Do not retry permanent input/missing-file errors."""
+    msg = str(exc).lower()
+    permanent_markers = (
+        "does not exist",
+        "file missing",
+        "input file is empty",
+        "no transcription backend",
+        "missing id",
+        "upload_url missing",
+    )
+    return not any(marker in msg for marker in permanent_markers)
+
+
+async def upload_audio_to_assemblyai(
+    audio_path: str,
+    timeout_seconds: float = 30.0,
+) -> str:
+    """
+    Upload a local audio file directly to AssemblyAI /v2/upload and return the
+    durable private upload_url (retained by AssemblyAI for 24-72h).
+    Used at HTTP upload time so Render ephemeral /tmp resets never lose audio.
+    """
+    if not settings.assemblyai_api_key:
+        raise RuntimeError("ASSEMBLYAI_API_KEY is not configured")
+
+    path = Path(audio_path)
+    if not path.exists():
+        raise RuntimeError(f"Audio file missing on server: {audio_path}")
+    if path.stat().st_size <= 0:
+        raise RuntimeError(f"AssemblyAI input file is empty: {audio_path}")
+
+    async def read_file(path_obj: Path, chunk_size: int = 5 * 1024 * 1024):
+        import aiofiles
+
+        async with aiofiles.open(path_obj, "rb") as audio_file:
+            while True:
+                data = await audio_file.read(chunk_size)
+                if not data:
+                    break
+                yield data
+
+    headers = {"authorization": settings.assemblyai_api_key}
+    async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+        upload_resp = await client.post(
+            "https://api.assemblyai.com/v2/upload",
+            headers=headers,
+            content=read_file(path),
+        )
+        if upload_resp.status_code != 200:
+            raise RuntimeError(
+                f"AssemblyAI upload failed ({upload_resp.status_code}): {upload_resp.text}"
+            )
+        audio_url = upload_resp.json().get("upload_url")
+        if not audio_url:
+            raise RuntimeError("AssemblyAI upload succeeded but upload_url missing")
+        return str(audio_url)
 
 
 #LIVE path — Deepgram WebSocket streaming
@@ -152,10 +211,13 @@ class BatchTranscriber:
 
     async def transcribe(
         self,
-        audio_path: str,
+        audio_path: Optional[str] = None,
         zoom_transcript_url: Optional[str] = None,
+        assemblyai_audio_url: Optional[str] = None,
     ) -> list[TranscriptChunk]:
         self.last_detected_language = None
+        assemblyai_error: Optional[str] = None
+
         # Priority 1: Zoom's own transcript (free, already processed)
         if zoom_transcript_url:
             try:
@@ -169,59 +231,62 @@ class BatchTranscriber:
             except Exception as e:
                 logger.warning("batch.zoom_transcript_failed", error=str(e))
 
-        # Priority 2: AssemblyAI (best speaker diarization)
-        if settings.assemblyai_api_key:
+        # Priority 2: AssemblyAI (best speaker diarization; supports durable pre-uploaded URL)
+        if settings.assemblyai_api_key and (assemblyai_audio_url or audio_path):
             try:
-                return await self._transcribe_assemblyai(audio_path)
+                return await self._transcribe_assemblyai(
+                    audio_path=audio_path,
+                    preuploaded_audio_url=assemblyai_audio_url,
+                )
             except Exception as e:
-                logger.warning("batch.assemblyai_failed", error=_error_text(e))
+                assemblyai_error = _error_text(e)
+                logger.warning("batch.assemblyai_failed", error=assemblyai_error)
 
-        # Priority 3: OpenAI Whisper API
+        # Priority 3: OpenAI Whisper API (requires local file on disk)
+        has_local_file = bool(audio_path and Path(audio_path).exists())
         if not settings.openai_api_key:
-            raise RuntimeError(
-                "No transcription backend available after AssemblyAI failure. "
-                "Set OPENAI_API_KEY."
+            detail = (
+                f"AssemblyAI failed: {assemblyai_error}"
+                if assemblyai_error
+                else "No transcription backend available (set ASSEMBLYAI_API_KEY or OPENAI_API_KEY)."
             )
+            raise RuntimeError(detail)
+        if not has_local_file:
+            detail = (
+                f"AssemblyAI failed: {assemblyai_error}; local file missing for Whisper fallback: {audio_path}"
+                if assemblyai_error
+                else f"Audio file missing on server (ephemeral storage may have reset): {audio_path}"
+            )
+            raise RuntimeError(detail)
         return await self._transcribe_openai_whisper(audio_path)
 
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=2, max=30))
-    async def _transcribe_assemblyai(self, audio_path: str) -> list[TranscriptChunk]:
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(min=2, max=30),
+        retry=retry_if_exception(_is_retryable_transcription_error),
+    )
+    async def _transcribe_assemblyai(
+        self,
+        audio_path: Optional[str] = None,
+        preuploaded_audio_url: Optional[str] = None,
+    ) -> list[TranscriptChunk]:
         """AssemblyAI via REST API to control request payload fields."""
         headers = {"authorization": settings.assemblyai_api_key}
 
-        path = Path(audio_path)
-        if not path.exists():
-            raise RuntimeError(f"AssemblyAI input file does not exist: {audio_path}")
-
-        if path.stat().st_size <= 0:
-            raise RuntimeError(f"AssemblyAI input file is empty: {audio_path}")
-
-        async def read_file(path_obj: Path, chunk_size: int = 5 * 1024 * 1024):
-            import aiofiles
-
-            async with aiofiles.open(path_obj, "rb") as audio_file:
-                while True:
-                    data = await audio_file.read(chunk_size)
-                    if not data:
-                        break
-                    yield data
+        audio_url = str(preuploaded_audio_url or "").strip()
+        if not audio_url:
+            if not audio_path:
+                raise RuntimeError("Audio file missing on server (no audio_path or pre-uploaded URL)")
+            path = Path(audio_path)
+            if not path.exists():
+                raise RuntimeError(
+                    f"Audio file missing on server (ephemeral storage may have reset): {audio_path}"
+                )
+            if path.stat().st_size <= 0:
+                raise RuntimeError(f"AssemblyAI input file is empty: {audio_path}")
+            audio_url = await upload_audio_to_assemblyai(audio_path, timeout_seconds=120.0)
 
         async with httpx.AsyncClient(timeout=120) as client:
-            upload_resp = await client.post(
-                "https://api.assemblyai.com/v2/upload",
-                headers=headers,
-                content=read_file(path),
-            )
-
-            if upload_resp.status_code != 200:
-                raise RuntimeError(
-                    f"AssemblyAI upload failed ({upload_resp.status_code}): {upload_resp.text}"
-                )
-
-            audio_url = upload_resp.json().get("upload_url")
-            if not audio_url:
-                raise RuntimeError("AssemblyAI upload succeeded but upload_url missing")
-
             transcript_payload = {
                 "audio_url": audio_url,
                 "speech_models": ["universal-2"],

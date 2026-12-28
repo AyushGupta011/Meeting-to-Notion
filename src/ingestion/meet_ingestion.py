@@ -314,11 +314,10 @@ async def ingest_manual_upload(
     client_credentials: Optional[dict] = None,
     host_email: Optional[str] = None,
     template: str = "general",
-) -> str:
+    assemblyai_audio_url: Optional[str] = None,
+) -> tuple[str, dict]:
     import uuid
     mid = meeting_id or f"manual_{uuid.uuid4().hex[:8]}"
-    redis = await get_redis()
-    
     payload = {
         "source": MeetingSource.MANUAL.value,
         "audio_file_path": file_path,
@@ -326,15 +325,23 @@ async def ingest_manual_upload(
         "template": template or "general",
         "start_time": datetime.utcnow().isoformat(),
     }
+    if assemblyai_audio_url:
+        payload["assemblyai_audio_url"] = assemblyai_audio_url
     if host_email:
         payload["host_email"] = host_email
     if client_credentials:
         payload["client_credentials"] = client_credentials
-        
+
+    redis = await get_redis()
     await redis.publish_meeting_event(
         event_type="recording.completed",
         meeting_id=mid,
         payload=payload,
     )
-    logger.info("ingestion.manual_upload", meeting_id=mid, file=file_path)
-    return mid
+    logger.info(
+        "ingestion.manual_upload",
+        meeting_id=mid,
+        file=file_path,
+        has_preuploaded_url=bool(assemblyai_audio_url),
+    )
+    return mid, payload
