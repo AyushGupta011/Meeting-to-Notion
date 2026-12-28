@@ -291,8 +291,102 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (
+    message?.type === "OAUTH_CALLBACK_RETURN" ||
+    message?.type === "OAUTH_CALLBACK_CAPTURE_ONLY"
+  ) {
+    const params = message.params && typeof message.params === "object" ? message.params : {};
+    const optionsUrl = new URL(chrome.runtime.getURL("options.html"));
+    const allowedKeys = [
+      "auth_token",
+      "user_email",
+      "user_name",
+      "provider",
+      "notion_access_token",
+      "notion_workspace_id",
+      "notion_workspace_name",
+    ];
+    for (const key of allowedKeys) {
+      if (params[key]) {
+        optionsUrl.searchParams.set(key, String(params[key]));
+      }
+    }
+
+    const persistTasks = [];
+    if (params.auth_token) {
+      persistTasks.push(
+        chrome.storage.sync.set({
+          authToken: String(params.auth_token),
+          authUser: {
+            email: String(params.user_email || ""),
+            full_name: String(params.user_name || ""),
+            provider: String(params.provider || "google"),
+          },
+        })
+      );
+    }
+    if (params.notion_access_token) {
+      persistTasks.push(
+        chrome.storage.local.set({
+          notionConnected: true,
+          notionWorkspaceId: String(params.notion_workspace_id || ""),
+          notionWorkspaceName: String(params.notion_workspace_name || ""),
+        })
+      );
+    }
+
+    Promise.all(persistTasks)
+      .then(async () => {
+        notifyPopup();
+        if (message.type === "OAUTH_CALLBACK_RETURN") {
+          const target = optionsUrl.toString();
+          const tabId = _sender?.tab?.id;
+          if (tabId) {
+            await chrome.tabs.update(tabId, { url: target });
+          } else {
+            await chrome.tabs.create({ url: target });
+          }
+        }
+        sendResponse({ ok: true });
+      })
+      .catch((err) => {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to complete extension redirect",
+        });
+      });
+    return true;
+  }
+
+  if (message?.type === "OPEN_EXTENSION_URL" && typeof message.url === "string") {
+    const allowedPrefix = chrome.runtime.getURL("options.html");
+    if (!message.url.startsWith(allowedPrefix)) {
+      sendResponse({ ok: false, error: "Disallowed extension redirect URL" });
+      return false;
+    }
+
+    const tabId = _sender?.tab?.id;
+    const navigate = tabId
+      ? chrome.tabs.update(tabId, { url: message.url })
+      : chrome.tabs.create({ url: message.url });
+
+    navigate
+      .then(() => sendResponse({ ok: true }))
+      .catch((err) => {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to open extension page",
+        });
+      });
+    return true;
+  }
+
   if (message?.type === "auth_success" && message.token) {
-    chrome.storage.sync.set({ authToken: message.token }, () => {
+    const payload = { authToken: message.token };
+    if (message.user) {
+      payload.authUser = message.user;
+    }
+    chrome.storage.sync.set(payload, () => {
       sendResponse({ success: true });
       notifyPopup();
     });

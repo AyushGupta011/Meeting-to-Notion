@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, Suspense } from "react";
+import { useEffect, useRef, useState, Suspense } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -19,6 +19,7 @@ export default function SignUp() {
 function SignUpContent() {
   const searchParams = useSearchParams();
   const oauthToken = searchParams.get("auth_token");
+  const oauthHandledRef = useRef(false);
   const [formSuccess, setFormSuccess] = useState(false);
   const success = Boolean(oauthToken) || formSuccess;
   const [showEmailForm, setShowEmailForm] = useState(false);
@@ -29,7 +30,8 @@ function SignUpContent() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!oauthToken) return;
+    if (!oauthToken || oauthHandledRef.current) return;
+    oauthHandledRef.current = true;
     const user = {
       email: searchParams.get("user_email"),
       name: searchParams.get("user_name"),
@@ -42,11 +44,11 @@ function SignUpContent() {
       window.location.origin
     );
 
-    window.history.replaceState({}, "", "/signup");
-    const timer = window.setTimeout(() => {
-      window.location.assign("/home");
-    }, 900);
-    return () => window.clearTimeout(timer);
+    // Do NOT call history.replaceState here — in Next.js 16 that clears
+    // useSearchParams() and triggers effect cleanup, cancelling the redirect.
+    window.setTimeout(() => {
+      window.location.replace("/home");
+    }, 350);
   }, [oauthToken, searchParams]);
 
   const handleGoogleSignup = () => {

@@ -13,6 +13,7 @@ Wires together:
 import asyncio 
 import hashlib
 import hmac
+import html
 import os
 import re
 import secrets
@@ -377,11 +378,14 @@ def _append_query(url: str, values: dict[str, str]) -> str:
 
 
 def _oauth_success_html(title: str, message: str, redirect_url: str) -> str:
+        safe_title = html.escape(str(title or ""))
+        safe_message = html.escape(str(message or ""))
+        safe_redirect_url = html.escape(str(redirect_url or ""), quote=True)
         return f"""
         <!DOCTYPE html>
         <html>
             <head>
-                <title>{title}</title>
+                <title>{safe_title}</title>
                 <style>
                     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap');
                     body {{
@@ -451,9 +455,9 @@ def _oauth_success_html(title: str, message: str, redirect_url: str) -> str:
             <body>
                 <div class="card">
                     <div class="icon">✓</div>
-                    <h2>{title}</h2>
-                    <p>{message}</p>
-                    <a href="{redirect_url}">Return to Extension</a>
+                    <h2>{safe_title}</h2>
+                    <p>{safe_message}</p>
+                    <a href="{safe_redirect_url}" data-yukt-extension-redirect="true">Return to Extension</a>
                 </div>
             </body>
         </html>
@@ -853,6 +857,9 @@ async def auth_google_callback(code: str, state: str):
             "provider": "google",
         },
     )
+    if urlparse(redirect_to).scheme in {"http", "https"}:
+        return RedirectResponse(url=redirect_url, status_code=302)
+
     from fastapi.responses import HTMLResponse
     return HTMLResponse(
         content=_oauth_success_html(
@@ -980,6 +987,8 @@ async def auth_notion_callback(code: str, state: str):
             "provider": "notion",
         },
     )
+    if urlparse(redirect_to).scheme in {"http", "https"}:
+        return RedirectResponse(url=redirect_url, status_code=302)
 
     from fastapi.responses import HTMLResponse
     return HTMLResponse(

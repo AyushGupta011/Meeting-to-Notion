@@ -37,6 +37,19 @@
     }
   },
   "options_page": "options.html",
+  "web_accessible_resources": [
+    {
+      "resources": ["options.html"],
+      "matches": [
+        "http://localhost:8000/*",
+        "http://127.0.0.1:8000/*",
+        "https://*.onrender.com/*",
+        "https://*.up.railway.app/*",
+        "https://*.yukt.ai/*",
+        "https://yukt.ai/*"
+      ]
+    }
+  ],
   "content_scripts": [
     {
       "matches": [
@@ -53,7 +66,14 @@
     {
       "matches": [
         "http://localhost:3000/*",
-        "https://yukt.ai/*"
+        "http://localhost:8000/api/auth/*/callback*",
+        "http://127.0.0.1:8000/api/auth/*/callback*",
+        "https://yukt.ai/*",
+        "https://*.yukt.ai/*",
+        "https://*.vercel.app/*",
+        "https://*.amplifyapp.com/*",
+        "https://*.onrender.com/api/auth/*/callback*",
+        "https://*.up.railway.app/api/auth/*/callback*"
       ],
       "js": ["auth-content.js"],
       "run_at": "document_start"
